@@ -1,5 +1,5 @@
 Package: dlp-agent
-Version: 1.0.5+20260705.dev
+Version: 1.0.7+20260705.e12b143
 Architecture: amd64
 Maintainer: LinuxDLP Team <admin@linuxdlp.example>
 Installed-Size: 15000

@@ -83,17 +83,37 @@ func (h *AlertHandler) UpdateTriage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates["status"] = *req.Status
-		// Sonlandıran durumlar çözümleyen + zaman damgasını kaydeder; ayrıca
-		// resolved/false_positive olayı çözülmüş sayıldığından acknowledge da olur.
-		if *req.Status == "resolved" || *req.Status == "false_positive" {
-			now := time.Now().UTC()
-			updates["resolved_by"] = h.usernameOf(claims.ActorID)
+		now := time.Now().UTC()
+		who := h.usernameOf(claims.ActorID)
+		// Durum geçişleri bağımlı alanları TUTARLI tutar: aksi halde bir alarm
+		// "açık" ama "çözülmüş/onaylanmış" gibi çelişkili bir durumda kalabilir.
+		switch *req.Status {
+		case "resolved", "false_positive":
+			// Sonlandırıldı → çözüldü + onaylandı.
+			updates["resolved_by"] = who
 			updates["resolved_at"] = now
+			updates["acknowledged"] = true
 			if !alert.Acknowledged {
-				updates["acknowledged"] = true
-				updates["acknowledged_by"] = h.usernameOf(claims.ActorID)
+				updates["acknowledged_by"] = who
 				updates["acknowledged_at"] = now
 			}
+		case "investigating":
+			// İncelemeye alındı → onaylandı ama artık çözülmüş değil.
+			updates["resolved_by"] = ""
+			updates["resolved_at"] = nil
+			updates["acknowledged"] = true
+			if !alert.Acknowledged {
+				updates["acknowledged_by"] = who
+				updates["acknowledged_at"] = now
+			}
+		case "open":
+			// Yeniden açıldı → tüm çözüm/onay izlerini temizle (aksi halde
+			// "açık ama onaylanmış" tutarsızlığı oluşur).
+			updates["resolved_by"] = ""
+			updates["resolved_at"] = nil
+			updates["acknowledged"] = false
+			updates["acknowledged_by"] = ""
+			updates["acknowledged_at"] = nil
 		}
 	}
 	if req.AssignedTo != nil {
@@ -198,15 +218,24 @@ func (h *AlertHandler) Acknowledge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC()
-	h.db.Model(&alert).Updates(map[string]any{
+	ackUpdates := map[string]any{
 		"acknowledged":    true,
 		"acknowledged_by": username,
 		"acknowledged_at": now,
-	})
+	}
+	// Onaylamak = incelemeye almak: açık alarm 'investigating'e geçer. Aksi
+	// halde alarm "açık" kalıp "onaylanmış" olur (açık filtresinde görünmeye
+	// devam eder) — triyaj durumuyla çelişir.
+	if alert.Status == "open" || alert.Status == "" {
+		ackUpdates["status"] = "investigating"
+	}
+	h.db.Model(&alert).Updates(ackUpdates)
 
 	writeAudit(h.db, "admin", claims.ActorID, "alert.acknowledge", "alert", alertID,
 		extractIP(r), "alarm onaylandı: severity="+alert.Severity)
 
+	// Güncel alarmı döndür (istemci durumu tazelesin).
+	h.db.First(&alert, "id = ?", alertID)
 	writeJSON(w, http.StatusOK, alert)
 }
 

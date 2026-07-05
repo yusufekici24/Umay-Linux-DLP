@@ -140,20 +140,29 @@ const STATUS_FLOW: AlertStatus[] = ['open', 'investigating', 'resolved', 'false_
 
 function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void }) {
   const qc = useQueryClient()
+  // Drawer kendi güncel kopyasını tutar: mutasyon yanıtıyla anında tazelenir.
+  // Aksi halde prop olarak gelen snapshot eski kalır ve durum değişimi
+  // ekranda yansımaz ("çözüldü'ye bastım ama açık göründü" bug'ı).
+  const [current, setCurrent] = useState<Alert>(alert)
   const [assignee, setAssignee] = useState(alert.assigned_to ?? '')
   const [resolution, setResolution] = useState(alert.resolution ?? '')
   const [newComment, setNewComment] = useState('')
-  const { title, detail } = describeEvent(alert.event)
+  const { title, detail } = describeEvent(current.event)
 
   const { data: comments = [] } = useQuery({
-    queryKey: ['alert-comments', alert.id],
-    queryFn: () => alertsAPI.listComments(alert.id).then(r => r.data),
+    queryKey: ['alert-comments', current.id],
+    queryFn: () => alertsAPI.listComments(current.id).then(r => r.data),
   })
 
   const triage = useMutation({
     mutationFn: (patch: { status?: AlertStatus; assigned_to?: string; resolution?: string }) =>
-      alertsAPI.updateTriage(alert.id, patch),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['alerts'] }),
+      alertsAPI.updateTriage(current.id, patch),
+    onSuccess: (res) => {
+      setCurrent(res.data)          // sunucudan dönen güncel alarm
+      setAssignee(res.data.assigned_to ?? '')
+      setResolution(res.data.resolution ?? '')
+      qc.invalidateQueries({ queryKey: ['alerts'] })
+    },
   })
 
   const addComment = useMutation({
@@ -181,15 +190,21 @@ function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void })
         <div className="p-5 space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-1.5">
-              <SeverityBadge s={alert.severity} />
-              <StatusBadge status={alert.status ?? 'open'} />
+              <SeverityBadge s={current.severity} />
+              <StatusBadge status={current.status ?? 'open'} />
             </div>
             <h3 className="text-sm font-semibold text-gray-100">{title}</h3>
             {detail && <p className="text-xs text-gray-400 mt-0.5">{detail}</p>}
             <p className="text-[11px] text-gray-600 mt-1">
-              {format(new Date(alert.created_at), 'dd.MM.yyyy HH:mm:ss')} ·{' '}
-              {alert.event?.details?.hostname ?? alert.event?.agent_id?.slice(0, 8)}
+              {format(new Date(current.created_at), 'dd.MM.yyyy HH:mm:ss')} ·{' '}
+              {current.event?.details?.hostname ?? current.event?.agent_id?.slice(0, 8)}
             </p>
+            {current.resolved_by && (current.status === 'resolved' || current.status === 'false_positive') && (
+              <p className="text-[11px] text-green-500/80 mt-1">
+                {current.resolved_by} tarafından kapatıldı
+                {current.resolved_at && ` · ${format(new Date(current.resolved_at), 'dd.MM HH:mm')}`}
+              </p>
+            )}
           </div>
 
           {/* Durum akışı */}
@@ -197,7 +212,7 @@ function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void })
             <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">Durum</h4>
             <div className="grid grid-cols-2 gap-2">
               {STATUS_FLOW.map(s => {
-                const active = (alert.status ?? 'open') === s
+                const active = (current.status ?? 'open') === s
                 const m = STATUS_META[s]
                 return (
                   <button
@@ -229,7 +244,7 @@ function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void })
               />
               <button
                 onClick={() => triage.mutate({ assigned_to: assignee })}
-                disabled={triage.isPending || assignee === (alert.assigned_to ?? '')}
+                disabled={triage.isPending || assignee === (current.assigned_to ?? '')}
                 className="btn-ghost text-xs shrink-0 disabled:opacity-40"
               >Kaydet</button>
             </div>
@@ -245,7 +260,7 @@ function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void })
             />
             <button
               onClick={() => triage.mutate({ resolution })}
-              disabled={triage.isPending || resolution === (alert.resolution ?? '')}
+              disabled={triage.isPending || resolution === (current.resolution ?? '')}
               className="btn-ghost text-xs mt-2 disabled:opacity-40"
             >Notu Kaydet</button>
           </div>
@@ -481,7 +496,7 @@ export default function Alerts() {
                       {alert.assigned_to && (
                         <div className="text-[11px] text-gray-500">→ {alert.assigned_to}</div>
                       )}
-                      {!alert.acknowledged && (
+                      {(alert.status ?? 'open') === 'open' && (
                         confirmId === alert.id ? (
                           <div className="flex gap-1.5">
                             <button
@@ -498,6 +513,7 @@ export default function Alerts() {
                           <button
                             onClick={() => setConfirmId(alert.id)}
                             className="flex items-center gap-1 text-xs text-green-400 hover:text-green-300 transition-colors"
+                            title="Alarmı incelemeye al"
                           >
                             <CheckCircle className="w-3.5 h-3.5" /> Onayla
                           </button>
