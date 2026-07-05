@@ -20,6 +20,8 @@ setup.conf
 *.deb
 /deb/
 packaging/agent/usr/bin/dlp-agent
+packaging/server/usr/bin/dlp-server
+packaging/server/usr/share/
 server/web/dist/
 web/dist/
 node_modules/

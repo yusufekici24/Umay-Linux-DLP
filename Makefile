@@ -129,9 +129,25 @@ deb-agent: build-agent
 	@echo "  4. Web panelden: Ayarlar > Agent Dağıtımı > Paketi İndir"
 
 deb-server: build-server
+	# Derlenen binary'yi pakete kopyala — aksi halde .deb boş çıkar (service
+	# /usr/bin/dlp-server bekler).
+	cp dlp-server packaging/server/usr/bin/dlp-server
+	chmod 755 packaging/server/usr/bin/dlp-server
+	# Web panelini pakete dahil et (service WorkingDirectory=/usr/share/dlp-server,
+	# sunucu WEB_DIR varsayılanı web/dist → /usr/share/dlp-server/web/dist).
+	@if [ -f server/web/dist/index.html ]; then \
+		rm -rf packaging/server/usr/share/dlp-server/web; \
+		mkdir -p packaging/server/usr/share/dlp-server/web; \
+		cp -r server/web/dist packaging/server/usr/share/dlp-server/web/dist; \
+		echo "Web paneli pakete dahil edildi."; \
+	else \
+		echo "UYARI: server/web/dist yok — 'cd web && npm run build' çalıştırın (panel pakete girmeyecek)."; \
+	fi
 	chmod 755 packaging/server/DEBIAN/postinst
-	dpkg-deb --build --root-owner-group packaging/server dlp-server_$(SERVER_VERSION)_amd64.deb
-	@echo "Server paketi: dlp-server_$(SERVER_VERSION)_amd64.deb"
+	sed -i "s/^Version:.*/Version: $(SERVER_VERSION)/" packaging/server/DEBIAN/control
+	mkdir -p deb
+	dpkg-deb --build --root-owner-group packaging/server deb/dlp-server_$(SERVER_VERSION)_amd64.deb
+	@echo "Server paketi hazır: deb/dlp-server_$(SERVER_VERSION)_amd64.deb"
 
 deb: deb-agent deb-server
 
