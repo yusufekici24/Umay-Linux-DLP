@@ -1,0 +1,16 @@
+[Unit]
+Description=LinuxDLP masaüstü bildirim göstericisi
+# Grafiksel kullanıcı oturumu hazır olunca başlat; oturum kapanınca dur.
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dlp-agent --notify-daemon
+# Daemon tek-örnek kilidi kullandığından, xdg autostart ile çakışsa bile
+# yalnızca bir örnek çalışır. Çökerse yeniden başlat.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

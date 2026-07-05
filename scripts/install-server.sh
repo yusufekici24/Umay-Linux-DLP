@@ -1,0 +1,377 @@
+#!/bin/bash
+
+set -euo pipefail
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+log()   { echo -e "${GREEN}[+]${NC} $*"; }
+info()  { echo -e "${BLUE}[i]${NC} $*"; }
+warn()  { echo -e "${YELLOW}[!]${NC} $*"; }
+error() { echo -e "${RED}[✗]${NC} $*"; exit 1; }
+ok()    { echo -e "${GREEN}[✓]${NC} $*"; }
+
+[ "$(id -u)" != "0" ] && error "Root yetkisi gerekli: sudo bash install-server.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BINARY="${SCRIPT_DIR}/dlp-server"
+CONF_DIR="/etc/dlp-server"
+CERT_DIR="$CONF_DIR/certs"
+ENV_FILE="$CONF_DIR/config.env"
+DATA_DIR="/var/lib/dlp-server"
+LOG_DIR="/var/log/dlp-server"
+SERVICE_FILE="/lib/systemd/system/dlp-server.service"
+
+OPENSEARCH_VERSION="2.13.0"
+OPENSEARCH_PORT=9200
+
+echo ""
+echo -e "${BLUE}╔══════════════════════════════════════════════════╗${NC}"
+echo -e "${BLUE}║        LinuxDLP Server Kurulumu Başlıyor         ║${NC}"
+echo -e "${BLUE}╚══════════════════════════════════════════════════╝${NC}"
+echo ""
+
+log "Sistem bağımlılıkları kuruluyor..."
+apt-get update -qq
+apt-get install -y -qq \
+    postgresql postgresql-client \
+    redis-server \
+    openssl \
+    curl wget \
+    ca-certificates \
+    gnupg \
+    openjdk-17-jre-headless 2>/dev/null || true
+ok "Sistem bağımlılıkları kuruldu"
+
+log "Güvenli random şifreler üretiliyor..."
+rand_pass() { openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24; }
+
+DB_PASSWORD=$(rand_pass)
+REDIS_PASSWORD=$(rand_pass)
+OPENSEARCH_ADMIN_PASS=$(rand_pass)
+
+ok "Şifreler üretildi"
+
+log "Sistem kullanıcısı ve dizinler oluşturuluyor..."
+if ! id -u dlp-server >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin \
+        --comment "LinuxDLP Server" dlp-server
+fi
+mkdir -p "$CONF_DIR" "$CERT_DIR" "$DATA_DIR" "$LOG_DIR"
+ok "Dizinler hazır"
+
+log "PostgreSQL yapılandırılıyor..."
+systemctl start postgresql
+systemctl enable postgresql
+
+sudo -u postgres psql -c "DROP DATABASE IF EXISTS linuxdlp;" 2>/dev/null || true
+sudo -u postgres psql -c "DROP USER IF EXISTS dlp;" 2>/dev/null || true
+sudo -u postgres psql -c "CREATE USER dlp WITH PASSWORD '$DB_PASSWORD';"
+sudo -u postgres psql -c "CREATE DATABASE linuxdlp OWNER dlp;"
+sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE linuxdlp TO dlp;"
+ok "PostgreSQL hazır (kullanıcı: dlp)"
+
+log "Redis yapılandırılıyor..."
+REDIS_CONF="/etc/redis/redis.conf"
+if [ -f "$REDIS_CONF" ]; then
+    sed -i '/requirepass/d' "$REDIS_CONF"
+    echo "requirepass $REDIS_PASSWORD" >> "$REDIS_CONF"
+    sed -i "s/^bind .*/bind 127.0.0.1 ::1/" "$REDIS_CONF" 2>/dev/null || true
+fi
+systemctl restart redis-server
+systemctl enable redis-server
+ok "Redis hazır"
+
+# SKIP_OPENSEARCH=1: çok-node kurulumda OpenSearch ayrı worker düğümlerinde
+# cluster-install.sh ile kurulur; bu app düğümünde yerel OpenSearch kurulmaz.
+if [ "${SKIP_OPENSEARCH:-0}" = "1" ]; then
+    info "Yerel OpenSearch atlanıyor (cluster modu) — harici cluster'a bağlanılacak"
+else
+log "OpenSearch kuruluyor (${OPENSEARCH_VERSION})..."
+
+if ! command -v opensearch >/dev/null 2>&1 && [ ! -d "/usr/share/opensearch" ]; then
+    curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp \
+        | gpg --batch --yes --dearmor \
+        -o /usr/share/keyrings/opensearch-keyring.gpg 2>/dev/null || true
+
+    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg trusted=yes] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" \
+        > /etc/apt/sources.list.d/opensearch.list
+
+    export OPENSEARCH_INITIAL_ADMIN_PASSWORD="$OPENSEARCH_ADMIN_PASS"
+    apt-get update -qq 2>/dev/null || true
+    apt-get install -y -qq opensearch 2>/dev/null || warn "OpenSearch apt kurulumu başarısız, manuel devam"
+fi
+
+OPENSEARCH_CONF="/etc/opensearch/opensearch.yml"
+if [ -f "$OPENSEARCH_CONF" ]; then
+    cat >> "$OPENSEARCH_CONF" << 'EOF'
+
+# LinuxDLP — dahili kullanım
+network.host: 127.0.0.1
+plugins.security.disabled: true
+EOF
+fi
+
+systemctl start opensearch 2>/dev/null || warn "OpenSearch başlatılamadı, sonradan manuel başlatın"
+systemctl enable opensearch 2>/dev/null || true
+ok "OpenSearch hazır (port: ${OPENSEARCH_PORT})"
+fi
+
+log "CA ve TLS sertifikaları oluşturuluyor..."
+
+HOSTNAME=$(hostname -f 2>/dev/null || hostname)
+SERVER_IP=$(hostname -I | awk '{print $1}')
+
+openssl genrsa -out "$CERT_DIR/ca.key" 4096 2>/dev/null
+openssl req -new -x509 -days 3650 -key "$CERT_DIR/ca.key" -out "$CERT_DIR/ca.crt" \
+    -subj "/CN=LinuxDLP-CA/O=LinuxDLP/C=TR" 2>/dev/null
+ok "CA sertifikası oluşturuldu"
+
+openssl genrsa -out "$CERT_DIR/server.key" 2048 2>/dev/null
+
+cat > /tmp/dlp-san.cnf << EOF
+[req]
+distinguished_name = req_distinguished_name
+req_extensions = v3_req
+prompt = no
+[req_distinguished_name]
+CN = $HOSTNAME
+O = LinuxDLP
+C = TR
+[v3_req]
+subjectAltName = @alt_names
+[alt_names]
+DNS.1 = $HOSTNAME
+DNS.2 = localhost
+IP.1 = $SERVER_IP
+IP.2 = 127.0.0.1
+EOF
+
+openssl req -new -key "$CERT_DIR/server.key" -out /tmp/dlp-server.csr \
+    -config /tmp/dlp-san.cnf 2>/dev/null
+openssl x509 -req -days 365 \
+    -in /tmp/dlp-server.csr \
+    -CA "$CERT_DIR/ca.crt" \
+    -CAkey "$CERT_DIR/ca.key" \
+    -CAcreateserial \
+    -extfile /tmp/dlp-san.cnf \
+    -extensions v3_req \
+    -out "$CERT_DIR/server.crt" 2>/dev/null
+rm -f /tmp/dlp-san.cnf /tmp/dlp-server.csr
+ok "Server TLS sertifikası oluşturuldu (SAN: $HOSTNAME, $SERVER_IP)"
+
+openssl genrsa 2048 2>/dev/null \
+    | openssl rsa -traditional -out "$CERT_DIR/jwt_private.pem" 2>/dev/null \
+    || openssl genrsa -out "$CERT_DIR/jwt_private.pem" 2048 2>/dev/null
+openssl rsa -in "$CERT_DIR/jwt_private.pem" \
+    -pubout -out "$CERT_DIR/jwt_public.pem" 2>/dev/null
+ok "JWT RSA anahtarları oluşturuldu"
+
+# Sır şifreleme master anahtarı (AES-256-GCM) — DB'deki SMTP/LDAP/Kerberos
+# parolalarını at-rest şifreler. DATA_DIR'de tutulur (servis buraya yazabilir).
+# ÖNEMLİ: Bu anahtar kaybolursa şifreli sırlar geri alınamaz — yedekleyin.
+SECRET_KEY_FILE="$DATA_DIR/secret.key"
+if [ ! -f "$SECRET_KEY_FILE" ]; then
+    openssl rand -base64 32 | tr -d '\n' > "$SECRET_KEY_FILE"
+    ok "Sır şifreleme anahtarı üretildi: $SECRET_KEY_FILE (yedekleyin!)"
+else
+    info "Mevcut sır şifreleme anahtarı korunuyor: $SECRET_KEY_FILE"
+fi
+chmod 600 "$SECRET_KEY_FILE"
+
+log "Yapılandırma dosyası oluşturuluyor..."
+
+cat > "$ENV_FILE" << EOF
+# LinuxDLP Server — Otomatik oluşturuldu: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+# /etc/dlp-server/config.env
+
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=dlp
+DB_PASSWORD=$DB_PASSWORD
+DB_NAME=linuxdlp
+DB_SSLMODE=disable
+
+REDIS_ADDR=localhost:6379
+REDIS_PASSWORD=$REDIS_PASSWORD
+
+AGENT_PORT=8443
+ADMIN_PORT=9443
+HOST=0.0.0.0
+
+TLS_CA_CERT=$CERT_DIR/ca.crt
+TLS_CA_KEY=$CERT_DIR/ca.key
+TLS_SERVER_CERT=$CERT_DIR/server.crt
+TLS_SERVER_KEY=$CERT_DIR/server.key
+JWT_PRIVATE_KEY=$CERT_DIR/jwt_private.pem
+JWT_PUBLIC_KEY=$CERT_DIR/jwt_public.pem
+
+# Sır şifreleme master anahtarı (AES-256-GCM). Kaybolursa şifreli sırlar
+# (SMTP/LDAP/Kerberos parolaları) geri alınamaz — bu dosyayı yedekleyin.
+SECRET_KEY_FILE=$SECRET_KEY_FILE
+
+# Sertifika iptal listesi (CRL). İptal edilen ajan sertifikaları burada
+# CA-imzalı olarak üretilir; mTLS handshake'te iptal kontrolü yapılır.
+CRL_PATH=$DATA_DIR/crl.pem
+
+# OpenSearch (tek-node: localhost; cluster: app→worker düğümleri override edilir)
+OPENSEARCH_URL=${OPENSEARCH_URL_OVERRIDE:-http://localhost:${OPENSEARCH_PORT}}
+OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME_OVERRIDE:-}
+OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD_OVERRIDE:-}
+OPENSEARCH_INDEX=linuxdlp-events
+OPENSEARCH_CA_CERT=${OPENSEARCH_CA_CERT_OVERRIDE:-}
+OPENSEARCH_INSECURE=${OPENSEARCH_INSECURE_OVERRIDE:-false}
+
+EMAIL_ENABLED=false
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+EMAIL_FROM=
+EMAIL_RECIPIENTS=
+
+SYSLOG_ENABLED=false
+SYSLOG_NETWORK=udp
+SYSLOG_ADDRESS=localhost:514
+EOF
+
+ok "config.env hazır: $ENV_FILE"
+
+if [ -f "$BINARY" ]; then
+    install -m 755 "$BINARY" /usr/bin/dlp-server
+    ok "Binary kuruldu: /usr/bin/dlp-server"
+else
+    warn "dlp-server binary bulunamadı ($BINARY). Makefile ile derleyin: make build-server"
+fi
+
+if [ -d "$SCRIPT_DIR/web/dist" ]; then
+    mkdir -p /usr/share/dlp-server/web
+    cp -r "$SCRIPT_DIR/web/dist" /usr/share/dlp-server/web/
+    ok "Web dashboard kuruldu"
+fi
+
+mkdir -p /opt/dlp-server/agent
+AGENT_DEB=$(ls "$SCRIPT_DIR"/deb/dlp-agent_*.deb "$SCRIPT_DIR"/dlp-agent_*.deb 2>/dev/null | head -1)
+if [ -n "$AGENT_DEB" ]; then
+    cp "$AGENT_DEB" /opt/dlp-server/agent/dlp-agent.deb
+    chmod 644 /opt/dlp-server/agent/dlp-agent.deb
+    ok "Agent DEB paketi kopyalandı: /opt/dlp-server/agent/dlp-agent.deb"
+else
+    warn "Agent DEB bulunamadı (dlp-agent_*.deb). Web panelinden paket indirme çalışmaz."
+    warn "Çözüm: make deb-agent && scp dlp-agent_*.deb sunucu:/opt/dlp-server/agent/dlp-agent.deb"
+fi
+
+log "systemd servis kaydı yapılıyor..."
+
+cat > "$SERVICE_FILE" << 'EOF'
+[Unit]
+Description=LinuxDLP Server - Data Loss Prevention Management
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dlp-server
+Group=dlp-server
+EnvironmentFile=/etc/dlp-server/config.env
+Environment=AGENT_DEB_PATH=/opt/dlp-server/agent/dlp-agent.deb
+Environment=WEB_DIR=/usr/share/dlp-server/web/dist
+ExecStart=/usr/bin/dlp-server
+WorkingDirectory=/usr/share/dlp-server
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+
+# Güvenlik sertleştirme (ISO 27001 A.8.9)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log/dlp-server /var/lib/dlp-server
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dlp-server
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+chown -R root:dlp-server "$CONF_DIR"
+chmod 750 "$CONF_DIR" "$CERT_DIR"
+chmod 640 "$ENV_FILE"
+chmod 640 "$CERT_DIR"/*.key "$CERT_DIR"/*.pem 2>/dev/null || true
+chmod 644 "$CERT_DIR"/*.crt 2>/dev/null || true
+chown -R dlp-server:dlp-server "$DATA_DIR" "$LOG_DIR"
+chmod 750 "$DATA_DIR" "$LOG_DIR"
+
+systemctl daemon-reload
+systemctl enable dlp-server.service
+
+log "Agent sertifika üretme betiği oluşturuluyor..."
+
+cat > /usr/local/bin/dlp-new-agent-cert << HEREDOC
+#!/bin/bash
+# Kullanım: sudo dlp-new-agent-cert <hostname>
+# Agent için CA ile imzalanmış TLS sertifikası üretir.
+set -e
+AGENT_HOSTNAME="\${1:-agent-\$(hostname -s)}"
+CERT_DIR="$CERT_DIR"
+OUT_DIR="/tmp/dlp-agent-\$AGENT_HOSTNAME"
+mkdir -p "\$OUT_DIR"
+openssl genrsa -out "\$OUT_DIR/agent.key" 2048 2>/dev/null
+openssl req -new -key "\$OUT_DIR/agent.key" -out "\$OUT_DIR/agent.csr" \\
+    -subj "/CN=\$AGENT_HOSTNAME/O=LinuxDLP/C=TR" 2>/dev/null
+openssl x509 -req -days 365 \\
+    -in "\$OUT_DIR/agent.csr" \\
+    -CA "\$CERT_DIR/ca.crt" \\
+    -CAkey "\$CERT_DIR/ca.key" \\
+    -CAcreateserial \\
+    -out "\$OUT_DIR/agent.crt" 2>/dev/null
+cp "\$CERT_DIR/ca.crt" "\$OUT_DIR/"
+rm "\$OUT_DIR/agent.csr"
+chmod 600 "\$OUT_DIR/agent.key"
+echo ""
+echo "Sertifikalar hazır: \$OUT_DIR/"
+echo "  ca.crt     → Agent'a /etc/dlp-agent/certs/ca.crt olarak kopyalayın"
+echo "  agent.crt  → Agent'a /etc/dlp-agent/certs/agent.crt olarak kopyalayın"
+echo "  agent.key  → Agent'a /etc/dlp-agent/certs/agent.key olarak kopyalayın"
+HEREDOC
+chmod +x /usr/local/bin/dlp-new-agent-cert
+ok "dlp-new-agent-cert yardımcı komutu kuruldu"
+
+if [ -f /usr/bin/dlp-server ]; then
+    systemctl start dlp-server.service
+    sleep 2
+    if systemctl is-active --quiet dlp-server.service; then
+        ok "dlp-server servisi çalışıyor"
+    else
+        warn "Servis başlamadı. Log: journalctl -u dlp-server -n 20"
+    fi
+fi
+
+echo ""
+echo -e "${GREEN}╔══════════════════════════════════════════════════════════╗${NC}"
+echo -e "${GREEN}║          LinuxDLP Server Kurulumu Tamamlandı             ║${NC}"
+echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
+echo -e "${GREEN}║${NC}  Admin API   : https://${SERVER_IP}:9443                    ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  Agent API   : https://${SERVER_IP}:8443 (mTLS)             ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  OpenSearch  : http://localhost:${OPENSEARCH_PORT}                 ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  Config      : $ENV_FILE            ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  Sertifikalar: $CERT_DIR                      ${GREEN}║${NC}"
+echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
+echo -e "${GREEN}║${NC}  DB Şifresi  : $(echo $DB_PASSWORD | head -c 8)... (config.env'de tam hali)  ${GREEN}║${NC}"
+echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
+echo -e "${GREEN}║${NC}  İlk admin şifresi server başlayınca konsola yazdırılır  ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  Komut: journalctl -u dlp-server -n 50                   ${GREEN}║${NC}"
+echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
+echo -e "${GREEN}║${NC}  Agent dağıtımı:                                          ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}    1) Web panelde server_external_ip ayarlayın             ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}    2) Ayarlar > Agent İndir butonunu kullanın              ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}    3) ZIP içindeki deb + setup.conf'u dağıtın              ${GREEN}║${NC}"
+echo -e "${GREEN}╚══════════════════════════════════════════════════════════╝${NC}"
+echo ""
+echo -e "${YELLOW}  Tüm şifreler: $ENV_FILE${NC}"
+echo -e "${YELLOW}  Bu dosyayı güvenli saklayın!${NC}"
+echo ""

@@ -1,0 +1,164 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/linuxdlp/server/internal/auth"
+	"github.com/linuxdlp/server/internal/db/models"
+	"github.com/linuxdlp/server/internal/kerb"
+	"github.com/linuxdlp/server/internal/secret"
+	"github.com/linuxdlp/server/internal/ws"
+	"gorm.io/gorm"
+)
+
+type SettingsHandler struct {
+	db   *gorm.DB
+	hub  *ws.Hub
+	kerb *kerb.Provider
+}
+
+func NewSettingsHandler(db *gorm.DB, hub *ws.Hub) *SettingsHandler {
+	return &SettingsHandler{db: db, hub: hub}
+}
+
+func (h *SettingsHandler) WithKerberos(p *kerb.Provider) *SettingsHandler {
+	h.kerb = p
+	return h
+}
+
+var policyAffectingSettings = map[string]bool{
+	"data_masking_enabled": true,
+}
+
+func (h *SettingsHandler) List(w http.ResponseWriter, r *http.Request) {
+	var settings []models.AppSetting
+	if err := h.db.Order("key").Find(&settings).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "dahili hata")
+		return
+	}
+
+	out := make([]map[string]any, 0, len(settings))
+	for _, s := range settings {
+		val := s.Value
+		if s.Encrypted && val != "" {
+			val = "********"
+		}
+		out = append(out, map[string]any{
+			"key":       s.Key,
+			"value":     val,
+			"encrypted": s.Encrypted,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
+	caller := auth.GetClaims(r.Context())
+
+	var body map[string]string
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "geçersiz istek")
+		return
+	}
+
+	readonly := map[string]bool{"server_version": true}
+	changed := []string{}
+
+	for key, value := range body {
+		if readonly[key] {
+			continue
+		}
+		// Hassas anahtarlar: maskeyi DB'ye yazma (mevcut sırrı koru), aksi halde
+		// düz metni AES-256-GCM ile şifreleyerek sakla.
+		if secret.IsSecretKey(key) {
+			if value == "********" {
+				continue
+			}
+			value = secret.EncryptSecret(value)
+		}
+		if err := h.db.Model(&models.AppSetting{}).
+			Where("key = ?", key).
+			Update("value", value).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "ayar güncellenemedi: "+key)
+			return
+		}
+		changed = append(changed, key)
+	}
+
+	if len(changed) > 0 {
+		writeAudit(h.db, "admin", caller.ActorID, "settings.update", "settings", "",
+			extractIP(r), "güncellenen ayarlar: "+strings.Join(changed, ", "))
+	}
+
+	if h.hub != nil {
+		for _, key := range changed {
+			if policyAffectingSettings[key] {
+				msg, _ := json.Marshal(map[string]string{"type": "policy_invalidate"})
+				h.hub.Broadcast(msg)
+				break
+			}
+		}
+		// feature_* ayarlarından biri değiştiyse, izleme bayraklarını ajanlara
+		// yayınla (USB/komut izleme gibi özelliklerin runtime aç/kapası). Ajan
+		// feature_flags_update'i MERGE eder; gönderilmeyen bayrak eski değerini korur.
+		for _, key := range changed {
+			if strings.HasPrefix(key, "feature_") {
+				h.broadcastFeatureFlags()
+				break
+			}
+		}
+	}
+
+	if h.kerb != nil {
+		if v, ok := body["kerberos_enabled"]; ok {
+			h.kerb.SetEnabled(v == "true" || v == "1" || v == "on")
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// broadcastFeatureFlags tüm feature_* ayarlarını okuyup ajanlara
+// feature_flags_update mesajı yayınlar. Ayar anahtarı "feature_usb_monitoring"
+// → ajan bayrağı "usb_monitoring" (feature_ öneki soyulur; ajan flagSet json
+// adlarıyla eşleşir). Değer "true"/"1"/"on" → açık.
+func (h *SettingsHandler) broadcastFeatureFlags() {
+	flags := featureFlagsFromSettings(h.db)
+	if len(flags) == 0 {
+		return
+	}
+	msg, _ := json.Marshal(map[string]any{"type": "feature_flags_update", "flags": flags})
+	h.hub.Broadcast(msg)
+}
+
+// featureFlagsFromSettings tüm feature_* ayarlarını ajan bayrak adlarına
+// (feature_ öneki soyulmuş) çevirir. Hem WS broadcast'i hem policy/active
+// yanıtı bunu kullanır. Değer "true"/"1"/"on" → açık.
+func featureFlagsFromSettings(db *gorm.DB) map[string]bool {
+	var settings []models.AppSetting
+	if err := db.Where("key LIKE ?", "feature_%").Find(&settings).Error; err != nil {
+		return nil
+	}
+	flags := make(map[string]bool, len(settings))
+	for _, s := range settings {
+		name := strings.TrimPrefix(s.Key, "feature_")
+		flags[name] = s.Value == "true" || s.Value == "1" || s.Value == "on"
+	}
+	return flags
+}
+
+func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var s models.AppSetting
+	if err := h.db.Where("key = ?", key).First(&s).Error; err != nil {
+		writeError(w, http.StatusNotFound, "ayar bulunamadı")
+		return
+	}
+	val := s.Value
+	if s.Encrypted && val != "" {
+		val = "********"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.Key, "value": val})
+}

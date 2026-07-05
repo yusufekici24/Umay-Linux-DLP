@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+systemctl stop dlp-agent.service 2>/dev/null || true
+systemctl disable dlp-agent.service 2>/dev/null || true
+# Masaüstü bildirim göstericisinin global etkinleştirmesini kaldır.
+systemctl --global disable dlp-agent-notify.service 2>/dev/null || true

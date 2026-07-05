@@ -1,0 +1,34 @@
+[Unit]
+Description=LinuxDLP Server - Data Loss Prevention Management
+Documentation=https://github.com/linuxdlp/server
+After=network-online.target postgresql.service redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dlp-server
+Group=dlp-server
+EnvironmentFile=/etc/dlp-server/config.env
+ExecStart=/usr/bin/dlp-server
+WorkingDirectory=/usr/share/dlp-server
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log/dlp-server /var/lib/dlp-server
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dlp-server
+
+[Install]
+WantedBy=multi-user.target

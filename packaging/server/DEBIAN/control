@@ -1,0 +1,14 @@
+Package: dlp-server
+Version: 1.0.0
+Architecture: amd64
+Maintainer: LinuxDLP Team <admin@linuxdlp.example>
+Installed-Size: 30000
+Depends: postgresql-client | postgresql (>= 14)
+Recommends: redis, opensearch
+Section: admin
+Priority: optional
+Description: LinuxDLP - Merkezi Yönetim Sunucusu
+ LinuxDLP agent'larını yöneten merkezi sunucu.
+ PostgreSQL + Redis + OpenSearch entegrasyonu.
+ Web yönetim paneli, REST API ve WebSocket desteği.
+ ISO 27001 uyumlu.

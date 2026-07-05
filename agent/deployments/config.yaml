@@ -1,0 +1,33 @@
+# LinuxDLP Agent Yapılandırması
+# Bu dosya enrollment sırasında otomatik oluşturulur.
+# Manuel düzenleme için örnek:
+
+server:
+  url: "https://dlp-server:8443"
+
+tls:
+  ca_cert: "/etc/dlp-agent/certs/ca.crt"
+  cert: "/etc/dlp-agent/certs/agent.crt"
+  key: "/etc/dlp-agent/certs/agent.key"
+
+agent:
+  data_dir: "/var/lib/dlp-agent"
+  log_dir: "/var/log/dlp-agent"
+
+monitor:
+  watch_paths:
+    - "/home"
+    - "/tmp"
+    - "/media"
+    - "/mnt"
+  exclude_paths:
+    - "/proc"
+    - "/sys"
+    - "/dev"
+  max_file_size_mb: 100
+
+reporter:
+  batch_size: 10
+  flush_seconds: 5
+  max_queue_size: 1000
+  buffer_max_mb: 1024

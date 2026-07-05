@@ -1,0 +1,19 @@
+# LinuxDLP Agent Kurulum Yapılandırması
+# Bu dosyayı setup.conf olarak kopyalayın ve doldurun:
+#   cp setup.conf.example setup.conf
+#   # Değerleri düzenleyin
+#   cp setup.conf /etc/dlp-agent/setup.conf
+#   dpkg -i dlp-agent_*.deb
+
+# Sunucu IP'si veya hostname (zorunlu)
+SERVER_IP=10.0.0.1
+
+# Agent mTLS portu (varsayılan 8443)
+AGENT_PORT=8443
+
+# Admin/enrollment portu (varsayılan 9443)
+ADMIN_PORT=9443
+
+# Enrollment token — admin panelinden üretilir
+# POST /api/v1/enrollment/tokens
+ENROLLMENT_TOKEN=buraya-token-gelecek

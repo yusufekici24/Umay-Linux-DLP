@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=LinuxDLP Bildirim Göstericisi
+Name[en]=LinuxDLP Notification Agent
+Comment=DLP politika uyarılarını masaüstünde gösterir
+Exec=/usr/bin/dlp-agent --notify-daemon
+Icon=security-high
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel
+# Tüm masaüstü ortamlarında çalışsın (boş bırakmak = her yerde)
+StartupNotify=false

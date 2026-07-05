@@ -1,0 +1,123 @@
+#!/bin/bash
+set -e
+
+CONFIG_DIR="/etc/dlp-agent"
+CERTS_DIR="$CONFIG_DIR/certs"
+CONFIG_FILE="$CONFIG_DIR/config.yaml"
+SETUP_CONF="$CONFIG_DIR/setup.conf"
+
+mkdir -p "$CERTS_DIR" /var/lib/dlp-agent /var/log/dlp-agent
+
+chown -R dlp-agent:dlp-agent /var/lib/dlp-agent /var/log/dlp-agent
+chown root:dlp-agent "$CONFIG_DIR"
+chmod 750 "$CONFIG_DIR"
+chmod 750 "$CERTS_DIR"
+chmod 700 /var/lib/dlp-agent /var/log/dlp-agent
+
+if [ -f "$SETUP_CONF" ]; then
+    chown root:dlp-agent "$SETUP_CONF" 2>/dev/null || true
+    chmod 600 "$SETUP_CONF" 2>/dev/null || true
+fi
+
+# Masaüstü bildirim göstericisini (systemd --user) tüm kullanıcılar için bir
+# sonraki oturum açılışından itibaren etkinleştir. Daemon tek-örnek kilidi
+# kullandığından xdg autostart ile çakışsa bile çift bildirim olmaz.
+systemctl --global enable dlp-agent-notify.service >/dev/null 2>&1 || true
+
+# 'enable' yalnızca bir SONRAKİ oturumda etkili olur. Halihazırda açık grafiksel
+# oturumlardaki kullanıcılar için servisi HEMEN başlat — kullanıcı çıkış/giriş
+# yapmadan bildirim almaya başlasın. Root postinst'ten kullanıcı servisini
+# başlatmanın kanonik yolu: runuser + XDG_RUNTIME_DIR/DBUS ortamı.
+for _uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
+    [ "$_uid" -ge 1000 ] 2>/dev/null || continue
+    _uname=$(id -un "$_uid" 2>/dev/null) || continue
+    _rd="/run/user/$_uid"
+    [ -d "$_rd" ] || continue
+    runuser -u "$_uname" -- env XDG_RUNTIME_DIR="$_rd" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$_rd/bus" \
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    runuser -u "$_uname" -- env XDG_RUNTIME_DIR="$_rd" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$_rd/bus" \
+        systemctl --user enable --now dlp-agent-notify.service >/dev/null 2>&1 || true
+done
+
+enable_and_restart() {
+    systemctl daemon-reload
+    systemctl enable dlp-agent.service >/dev/null 2>&1 || true
+    systemctl restart dlp-agent.service
+    echo ""
+    echo "LinuxDLP Agent çalışıyor."
+    echo "Durum: systemctl status dlp-agent"
+    echo "Log  : journalctl -u dlp-agent -f"
+}
+
+if [ ! -f "$SETUP_CONF" ] && [ -f "$CERTS_DIR/agent.crt" ] && [ -f "$CERTS_DIR/agent.key" ] && [ -f "$CONFIG_FILE" ]; then
+    echo "Mevcut enrollment tespit edildi (sertifikalar mevcut) — yeniden enrollment yapılmıyor."
+    echo "Yeni agent sürümü devreye alınıyor..."
+    chown -R dlp-agent:dlp-agent "$CERTS_DIR" 2>/dev/null || true
+    chmod 640 "$CERTS_DIR"/*.crt 2>/dev/null || true
+    chmod 600 "$CERTS_DIR"/*.key 2>/dev/null || true
+    enable_and_restart
+    exit 0
+fi
+
+if [ -f "$SETUP_CONF" ]; then
+    source "$SETUP_CONF"
+
+    if [ -z "$SERVER_IP" ] || [ -z "$ENROLLMENT_TOKEN" ]; then
+        echo "UYARI: setup.conf eksik değer içeriyor (SERVER_IP, ENROLLMENT_TOKEN zorunlu)."
+        echo "Manuel kurulum için: dlp-agent --enroll --enroll-url ... --token ... --agent-url ..."
+        exit 0
+    fi
+
+    AGENT_PORT="${AGENT_PORT:-8443}"
+    ADMIN_PORT="${ADMIN_PORT:-9443}"
+
+    ENROLL_URL="https://${SERVER_IP}:${ADMIN_PORT}"
+    AGENT_URL="https://${SERVER_IP}:${AGENT_PORT}"
+    CA_CERT="$CERTS_DIR/ca.crt"
+
+    if [ ! -f "$CA_CERT" ]; then
+        echo "HATA: CA sertifikası bulunamadı: $CA_CERT"
+        echo "CA sertifikasının pakete dahil edildiğinden emin olun."
+        exit 1
+    fi
+
+    echo "LinuxDLP Agent enrollment başlatılıyor..."
+    echo "  Sunucu : $ENROLL_URL"
+
+    if /usr/bin/dlp-agent \
+        --enroll \
+        --enroll-url "$ENROLL_URL" \
+        --token     "$ENROLLMENT_TOKEN" \
+        --agent-url "$AGENT_URL" \
+        --ca        "$CA_CERT" \
+        --certs-dir "$CERTS_DIR" \
+        --config    "$CONFIG_FILE"; then
+        echo "Enrollment başarılı. Sertifikalar $CERTS_DIR dizinine yazıldı."
+        rm -f "$SETUP_CONF"
+    else
+        echo "HATA: Enrollment başarısız. Servisi başlatmak için manuel enrollment gerekli:"
+        echo "  dlp-agent --enroll --enroll-url $ENROLL_URL --token <TOKEN> --agent-url $AGENT_URL"
+        exit 1
+    fi
+
+    chown -R dlp-agent:dlp-agent "$CERTS_DIR"
+    chmod 640 "$CERTS_DIR"/*.crt 2>/dev/null || true
+    chmod 600 "$CERTS_DIR"/*.key 2>/dev/null || true
+    chmod 640 "$CONFIG_FILE" 2>/dev/null || true
+    chown dlp-agent:dlp-agent "$CONFIG_FILE" 2>/dev/null || true
+
+    enable_and_restart
+    exit 0
+fi
+
+echo "-----------------------------------------------------------"
+echo " setup.conf bulunamadı ve mevcut enrollment yok: $SETUP_CONF"
+echo " Manuel enrollment gerekli:"
+echo ""
+echo "  1. cp /etc/dlp-agent/setup.conf.example /etc/dlp-agent/setup.conf"
+echo "  2. Dosyayı düzenleyin (SERVER_IP + ENROLLMENT_TOKEN)"
+echo "  3. dpkg-reconfigure dlp-agent  (veya bu paketi yeniden kurun)"
+echo "-----------------------------------------------------------"
+exit 0

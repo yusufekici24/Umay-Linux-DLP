@@ -1,0 +1,13 @@
+Package: dlp-agent
+Version: 1.0.5+20260705.dev
+Architecture: amd64
+Maintainer: LinuxDLP Team <admin@linuxdlp.example>
+Installed-Size: 15000
+Depends: libpcap0.8
+Recommends: cups, libnotify-bin, libglib2.0-bin
+Section: admin
+Priority: optional
+Description: LinuxDLP - Data Loss Prevention Agent
+ Linux istemciler üzerinde çalışan DLP ajanı.
+ Dosya, USB ve ağ transferlerini izleyerek merkezi sunucuya raporlar.
+ ISO 27001 uyumlu.

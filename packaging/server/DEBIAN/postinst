@@ -1,0 +1,75 @@
+#!/bin/bash
+set -e
+
+CONFIG_DIR="/etc/dlp-server"
+CONFIG_FILE="$CONFIG_DIR/config.env"
+INSTALL_DIR=$(dirname $(readlink -f "$0"))
+
+if ! id -u dlp-server >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin \
+        --comment "LinuxDLP Server" dlp-server
+fi
+
+mkdir -p "$CONFIG_DIR/certs"
+
+if [ ! -f "$CONFIG_FILE" ]; then
+    if [ -f "$INSTALL_DIR/config.ini" ]; then
+        cp "$INSTALL_DIR/config.ini" "$CONFIG_FILE"
+        echo "config.ini $INSTALL_DIR dizininden kopyalandı."
+    else
+        cat > "$CONFIG_FILE" << 'EOF'
+# LinuxDLP Server Ortam Değişkenleri
+# Bu dosyayı düzenledikten sonra: systemctl restart dlp-server
+
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=dlp
+DB_PASSWORD=CHANGE_ME
+DB_NAME=linuxdlp
+DB_SSLMODE=disable
+
+REDIS_ADDR=localhost:6379
+REDIS_PASSWORD=
+
+AGENT_PORT=8443
+ADMIN_PORT=9443
+
+TLS_CA_CERT=/etc/dlp-server/certs/ca.crt
+TLS_SERVER_CERT=/etc/dlp-server/certs/server.crt
+TLS_SERVER_KEY=/etc/dlp-server/certs/server.key
+JWT_PRIVATE_KEY=/etc/dlp-server/certs/jwt_private.pem
+JWT_PUBLIC_KEY=/etc/dlp-server/certs/jwt_public.pem
+
+EMAIL_ENABLED=false
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+EMAIL_FROM=
+EMAIL_RECIPIENTS=
+
+SYSLOG_ENABLED=false
+SYSLOG_NETWORK=udp
+SYSLOG_ADDRESS=localhost:514
+
+OPENSEARCH_URL=http://localhost:9200
+OPENSEARCH_INDEX=linuxdlp-events
+EOF
+        echo "Varsayılan config oluşturuldu: $CONFIG_FILE"
+        echo "LÜTFEN DB_PASSWORD ve diğer ayarları düzenleyin!"
+    fi
+fi
+
+chown root:dlp-server "$CONFIG_DIR" -R
+chmod 750 "$CONFIG_DIR"
+chmod 640 "$CONFIG_FILE"
+
+systemctl daemon-reload
+systemctl enable dlp-server.service
+
+echo ""
+echo "LinuxDLP Server kuruldu."
+echo "1. /etc/dlp-server/config.env dosyasını düzenleyin (DB_PASSWORD vb.)."
+echo "2. Sertifikaları /etc/dlp-server/certs/ dizinine kopyalayın."
+echo "3. PostgreSQL veritabanını oluşturun: createdb linuxdlp"
+echo "4. Servisi başlatın: systemctl start dlp-server"

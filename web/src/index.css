@@ -1,0 +1,245 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --s0: #080b11;        
+  --s1: #0c1018;        
+  --s2: #11161f;        
+  --s3: #161c27;        
+  --line: #1f2733;      
+  --line-soft: #161d28;
+  --txt: #e5e9f0;
+  --txt-dim: #8b95a7;
+  --txt-faint: #5b6577;
+  --accent: #3b82f6;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  body {
+    @apply text-gray-100 font-sans antialiased;
+    background-color: var(--s0);
+    
+    background-image:
+      radial-gradient(1200px 600px at 88% -8%, rgba(37, 99, 235, 0.06), transparent 60%),
+      radial-gradient(900px 500px at -5% 110%, rgba(34, 197, 94, 0.04), transparent 55%),
+      linear-gradient(rgba(255, 255, 255, 0.014) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.014) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  * { box-sizing: border-box; }
+
+  h1, h2, h3, .font-display { font-family: "Chivo", "IBM Plex Sans", sans-serif; }
+
+  
+  .tabular { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+  ::-webkit-scrollbar { @apply w-1.5 h-1.5; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #2a3441; border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3a4656; }
+
+  
+  :focus-visible { outline: 2px solid rgba(59, 130, 246, 0.6); outline-offset: 2px; }
+
+  input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.7); }
+}
+
+@layer components {
+  
+  .card {
+    background: linear-gradient(180deg, var(--s2), #0e131c);
+    border: 1px solid var(--line);
+    @apply rounded-xl p-4 shadow-card;
+    position: relative;
+  }
+  
+  .card::before {
+    content: "";
+    position: absolute; inset: 0 0 auto 0; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  .panel { background: var(--s1); border: 1px solid var(--line); @apply rounded-xl; }
+
+  
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed;
+    background: linear-gradient(180deg, #2f7bf0, #2563eb);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset, 0 6px 16px -8px rgba(37, 99, 235, 0.8);
+  }
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, #3b86f5, #2a6ef0); transform: translateY(-1px); }
+  .btn-primary:active:not(:disabled) { transform: translateY(0); }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm text-gray-300 transition-all duration-150 border border-transparent;
+  }
+  .btn-ghost:hover { color: #fff; background: var(--s3); border-color: var(--line); }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white transition-all duration-150;
+    background: linear-gradient(180deg, #ef4444, #dc2626);
+    box-shadow: 0 6px 16px -8px rgba(220, 38, 38, 0.7);
+  }
+  .btn-danger:hover { transform: translateY(-1px); }
+
+  
+  .btn-icon { @apply inline-flex items-center justify-center w-8 h-8 rounded-lg text-gray-400 transition-colors; }
+  .btn-icon:hover { color: #fff; background: var(--s3); }
+
+  
+  .badge-critical { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-red-500/10 text-red-400 border border-red-500/25; }
+  .badge-warning  { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/25; }
+  .badge-info     { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-blue-500/10 text-blue-400 border border-blue-500/25; }
+  .badge-ok       { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-green-500/10 text-green-400 border border-green-500/25; }
+  
+  .chip { @apply inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs border; background: var(--s3); border-color: var(--line); color: var(--txt-dim); }
+
+  
+  .input {
+    @apply w-full rounded-lg px-3 py-2 text-sm text-gray-100 placeholder-gray-600 transition-all;
+    background: var(--s1); border: 1px solid var(--line);
+  }
+  .input:focus { outline: none; border-color: rgba(59, 130, 246, 0.5); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12); }
+  .select {
+    @apply w-full rounded-lg px-3 py-2 text-sm text-gray-100 transition-all;
+    background: var(--s1); border: 1px solid var(--line);
+  }
+  .select:focus { outline: none; border-color: rgba(59, 130, 246, 0.5); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12); }
+
+  
+  .table-row { @apply transition-colors; border-bottom: 1px solid var(--line-soft); }
+  .table-row:hover { background: rgba(255, 255, 255, 0.022); }
+
+  
+  .sidebar-item {
+    @apply flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 transition-all duration-150 cursor-pointer relative font-medium;
+  }
+  .sidebar-item:hover { color: #fff; background: var(--s3); }
+  .sidebar-item.active {
+    color: #fff;
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.04));
+    border: 1px solid rgba(59, 130, 246, 0.28);
+  }
+  
+  .sidebar-item.active::before {
+    content: ""; position: absolute; left: -1px; top: 20%; bottom: 20%;
+    width: 3px; border-radius: 9999px; background: var(--accent);
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.8);
+  }
+
+
+  .live-dot { @apply inline-block w-2 h-2 rounded-full bg-green-500; animation: pulse-ring 2s infinite; }
+}
+
+/* ── Login sahnesi: SOC / tehdit-izleme estetiği ─────────────────────── */
+@layer components {
+  /* Katmanlı aurora gradyan meshleri — yavaşça sürüklenir, atmosfer verir. */
+  .login-aurora {
+    position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  }
+  .login-aurora::before,
+  .login-aurora::after {
+    content: ""; position: absolute; border-radius: 9999px;
+    filter: blur(80px); opacity: 0.5; mix-blend-mode: screen;
+  }
+  .login-aurora::before {
+    width: 55vw; height: 55vw; top: -18vw; left: -8vw;
+    background: radial-gradient(circle at 30% 30%, #1d4ed8, transparent 62%);
+    animation: aurora-drift-a 20s ease-in-out infinite;
+  }
+  .login-aurora::after {
+    width: 48vw; height: 48vw; bottom: -16vw; right: -6vw;
+    background: radial-gradient(circle at 60% 60%, #0ea5a4, transparent 60%);
+    animation: aurora-drift-b 26s ease-in-out infinite;
+  }
+
+  /* Sonsuz kayan teknik ızgara — derinlik + hareket hissi. */
+  .login-grid {
+    position: absolute; inset: -2px; pointer-events: none;
+    background-image:
+      linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 80% 80% at 50% 40%, #000 30%, transparent 78%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 40%, #000 30%, transparent 78%);
+    animation: grid-pan 22s linear infinite;
+  }
+
+  /* Yukarıdan aşağı süzülen tarama çizgisi (radar sweep hissi). */
+  .login-scan {
+    position: absolute; left: 0; right: 0; height: 40vh; pointer-events: none;
+    background: linear-gradient(180deg, transparent, rgba(56, 189, 248, 0.06) 60%, rgba(56, 189, 248, 0.14));
+    animation: scan-sweep 7s cubic-bezier(0.7, 0, 0.3, 1) infinite;
+    opacity: 0.7;
+  }
+
+  /* Cam kart — animasyonlu gradyan kenar parıltısı ile. */
+  .login-card {
+    position: relative;
+    background: linear-gradient(180deg, rgba(17, 22, 31, 0.82), rgba(12, 16, 24, 0.9));
+    border: 1px solid rgba(56, 189, 248, 0.14);
+    border-radius: 20px;
+    backdrop-filter: blur(14px) saturate(1.2);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2);
+    box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  }
+  .login-card::before {
+    content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px;
+    background: conic-gradient(from var(--angle, 0deg),
+      transparent 0deg, rgba(56, 189, 248, 0.55) 60deg, transparent 130deg,
+      transparent 230deg, rgba(16, 185, 129, 0.4) 300deg, transparent 360deg);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+    animation: border-rotate 8s linear infinite;
+    pointer-events: none;
+  }
+
+  .login-logo {
+    position: relative;
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.4), 0 8px 30px -6px rgba(37, 99, 235, 0.7);
+  }
+  .login-logo::after {
+    content: ""; position: absolute; inset: -6px; border-radius: inherit;
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    animation: pulse-ring 2.4s ease-out infinite;
+  }
+
+  /* Alt bilgi durum satırı — canlı "sistem çevrimiçi" hissi. */
+  .login-ticker-dot { animation: pulse-ring 2s infinite; }
+}
+
+@property --angle {
+  syntax: '<angle>'; inherits: false; initial-value: 0deg;
+}
+
+@keyframes border-rotate { to { --angle: 360deg; } }
+@keyframes grid-pan { to { background-position: 48px 48px, 48px 48px; } }
+@keyframes scan-sweep {
+  0% { transform: translateY(-45vh); opacity: 0; }
+  25% { opacity: 0.7; }
+  75% { opacity: 0.7; }
+  100% { transform: translateY(115vh); opacity: 0; }
+}
+@keyframes aurora-drift-a {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(6vw, 4vw) scale(1.12); }
+}
+@keyframes aurora-drift-b {
+  0%, 100% { transform: translate(0, 0) scale(1.05); }
+  50% { transform: translate(-5vw, -3vw) scale(0.92); }
+}
+@keyframes login-rise {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-aurora::before, .login-aurora::after, .login-grid,
+  .login-scan, .login-card::before, .login-logo::after { animation: none; }
+}

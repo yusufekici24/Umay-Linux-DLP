@@ -1,0 +1,83 @@
+[Unit]
+Description=LinuxDLP Agent - Data Loss Prevention
+Documentation=https://github.com/linuxdlp/agent
+# time-sync.target: NTP saat senkronizasyonu tamamlanmadan başlarsa mTLS
+# sertifikası "henüz geçerli değil" hatası verir; bunu önlemek için bekle.
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dlp-agent
+Group=dlp-agent
+ExecStart=/usr/bin/dlp-agent --config /etc/dlp-agent/config.yaml
+Restart=always
+RestartPreventExitStatus=10
+RestartSec=10s
+TimeoutStopSec=30s
+
+# /run/dlp-agent dizinini systemd oluştursun (ProtectSystem=strict altında
+# ajan /run'a yazamaz). Masaüstü notify daemon'unun okuyabilmesi için 0755.
+RuntimeDirectory=dlp-agent
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+NoNewPrivileges=yes
+PrivateTmp=no
+ProtectSystem=strict
+ProtectHome=no
+ReadWritePaths=/var/lib/dlp-agent /var/log/dlp-agent /home /media /mnt /tmp /run/media
+ReadOnlyPaths=/etc/dlp-agent
+
+# CAP_DAC_OVERRIDE + CAP_FOWNER: blok modunda başka kullanıcılara ait hassas
+# dosyaları karantinaya alıp silebilmek için gerekli (aksi halde "permission
+# denied"). CAP_DAC_READ_SEARCH tarama için her dosyayı okumayı sağlar.
+AmbientCapabilities=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
+
+PrivateDevices=no
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+UMask=0077
+
+# Yalnızca gereken adres aileleri: sunucu (INET/INET6), netlink (udev/ağ
+# değişimi izleme), packet (gopacket/CAP_NET_RAW), unix (yerel soketler).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+
+# Syscall beyaz listesi. NOT: process izleme /proc/<pid>, perf /proc/stat ve
+# ağ izleme /proc/net okuduğu için ProtectProc/ProcSubset BİLİNÇLİ olarak
+# ayarlanmadı (izlemeyi bozar).
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @obsolete @cpu-emulation @debug
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+
+# Kaynak sınırları. OCR (tesseract) büyük görüntülerde GB'larca bellek
+# kullanabilir; hedef makineler >=16 GB RAM. MemoryHigh yumuşak geri-baskı
+# uygular (öldürmez), MemoryMax kaçak tüketime karşı tavandır.
+# CPU throttling uygulama içi perf kontrolcüsüne bırakıldı (CPUQuota yok ki
+# OCR boğulmasın). OOMScoreAdjust güvenlik ajanının önce öldürülmesini önler.
+LimitNOFILE=65536
+LimitNPROC=512
+TasksMax=512
+MemoryHigh=6G
+MemoryMax=8G
+OOMScoreAdjust=-500
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dlp-agent
+
+[Install]
+WantedBy=multi-user.target

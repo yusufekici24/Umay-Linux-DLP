@@ -1,0 +1,7 @@
+#!/bin/bash
+set -e
+
+if ! id -u dlp-agent >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin \
+        --comment "LinuxDLP Agent" dlp-agent
+fi

@@ -1,0 +1,34 @@
+# ── SIRLAR — asla commit edilmez ────────────────────────────────
+# Release imza anahtarı (artık ~/.dlp-release/ altında; eski konuma karşı koruma)
+release_private_key.pem
+*release_private_key*.pem
+release_priv*.pem
+# CA / TLS sertifika ve anahtarları
+*.key
+*.crt
+/certs/
+server/certs/
+packaging/agent/etc/dlp-agent/certs/
+# Enrollment token içerir
+setup.conf
+.env
+.env.*
+
+# ── Derleme çıktıları ───────────────────────────────────────────
+/dlp-agent
+/dlp-server
+*.deb
+/deb/
+packaging/agent/usr/bin/dlp-agent
+server/web/dist/
+web/dist/
+node_modules/
+
+# ── Geliştirme artıkları ────────────────────────────────────────
+*.log
+*.swp
+.DS_Store
+.idea/
+.vscode/
+.claude/
+coverage.out

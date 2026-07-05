@@ -1,0 +1,157 @@
+package usernotify
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/linuxdlp/agent/internal/localnotify"
+	"github.com/rs/zerolog"
+)
+
+// setupLogger kullanıcı oturumunda tanı için bir günlükçü kurar. Kullanıcı
+// oturumunda journald olmadığından, stderr'e ek olarak
+// $XDG_RUNTIME_DIR/dlp-agent-notify.log dosyasına da yazar; kullanıcı "neden
+// bildirim gelmiyor?" sorusunu bu dosyadan teşhis edebilir.
+func setupLogger(runtimeDir string) zerolog.Logger {
+	writers := []io.Writer{zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339}}
+	if runtimeDir != "" {
+		logPath := filepath.Join(runtimeDir, "dlp-agent-notify.log")
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			writers = append(writers, f)
+		}
+	}
+	return zerolog.New(zerolog.MultiLevelWriter(writers...)).With().Timestamp().Logger()
+}
+
+// RunDaemon kullanıcı oturumunda (autostart veya systemd --user ile) çalışır.
+// Sistem ajanının /run/dlp-agent/notifications altına yazdığı bildirimleri izler
+// ve kullanıcının masaüstünde gösterir. Sistem ajanı (dlp-agent kullanıcısı)
+// kullanıcının DISPLAY/DBUS oturumuna erişemediğinden bu ayrım gereklidir.
+func RunDaemon() int {
+	sess := detectSession()
+	lg := setupLogger(sess.RuntimeDir)
+
+	// xdg autostart ve systemd --user aynı anda başlatabilir; tek örnek kilidi
+	// çift bildirimi önler.
+	if !acquireSingleInstance(sess.RuntimeDir) {
+		lg.Info().Msg("zaten çalışan bir bildirim göstericisi var, bu örnek çıkıyor")
+		return 0
+	}
+
+	lg.Info().
+		Str("session_type", sess.Type).
+		Str("runtime_dir", sess.RuntimeDir).
+		Str("dbus", sess.DBusAddr).
+		Bool("wayland", sess.WaylandDisp != "").
+		Bool("x11", sess.X11Display != "").
+		Str("watch_dir", localnotify.NotifyDir).
+		Msg("LinuxDLP bildirim göstericisi başlatıldı")
+
+	deliv, desc := pickDelivery(sess.env())
+	if deliv == nil {
+		lg.Error().Msg("bildirim yöntemi bulunamadı — 'notify-send' (libnotify-bin) veya 'gdbus' (glib2) kurun")
+		return 1
+	}
+	lg.Info().Str("method", desc).Msg("bildirim teslim yöntemi seçildi")
+
+	// Gerekçe (justify) istek izleyicisini başlat — kullanıcıya metin girişli
+	// diyalog gösterip yanıtı sistem ajanına geri yazar.
+	go watchJustifyRequests(lg, sess.env())
+
+	seen := map[string]bool{}
+	// İlk taramada mevcut (eski) bildirimleri görülmüş say — açılışta birikmiş
+	// eski uyarılarla kullanıcıyı boğma.
+	if entries, err := os.ReadDir(localnotify.NotifyDir); err == nil {
+		for _, e := range entries {
+			seen[e.Name()] = true
+		}
+	} else {
+		lg.Warn().Err(err).Msg("bildirim dizini okunamadı (henüz oluşmamış olabilir)")
+	}
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		entries, err := os.ReadDir(localnotify.NotifyDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if seen[name] || filepath.Ext(name) != ".json" {
+				continue
+			}
+			seen[name] = true
+			showFile(lg, deliv, filepath.Join(localnotify.NotifyDir, name))
+		}
+		// Bellekteki seen kümesini sınırla: artık var olmayan dosyaları çıkar.
+		if len(seen) > 256 {
+			present := map[string]bool{}
+			for _, e := range entries {
+				present[e.Name()] = true
+			}
+			for k := range seen {
+				if !present[k] {
+					delete(seen, k)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// RunTest tek bir test bildirimi göstererek bildirim hattının (oturum tespiti +
+// teslim) çalışıp çalışmadığını doğrular. 'dlp-agent --notify-test' ile çağrılır.
+func RunTest() int {
+	sess := detectSession()
+	deliv, desc := pickDelivery(sess.env())
+	if deliv == nil {
+		fmt.Fprintln(os.Stderr, "HATA: notify-send (libnotify-bin) veya gdbus (glib2) bulunamadı")
+		return 1
+	}
+	note := localnotify.Notification{
+		Title: "LinuxDLP — Güvenlik Uyarısı",
+		Body: "Yasaklı içerik tespit edildi: T.C. Kimlik Numarası\n" +
+			"Dosya: /home/" + currentUser() + "/Masaüstü/dlptest.docx\n" +
+			"Uygulanan işlem: İşlem kayıt altına alındı ve yöneticiye bildirildi.\n\n" +
+			fmt.Sprintf("(Test bildirimi — oturum: %s, yöntem: %s)", sess.Type, desc),
+		Urgency: "critical",
+	}
+	if err := deliv.show(note); err != nil {
+		fmt.Fprintf(os.Stderr, "HATA: bildirim gösterilemedi (%s): %v\n", desc, err)
+		fmt.Fprintf(os.Stderr, "Oturum: tip=%s dbus=%s runtime=%s\n", sess.Type, sess.DBusAddr, sess.RuntimeDir)
+		return 1
+	}
+	fmt.Printf("Test bildirimi gönderildi.\n  Oturum türü: %s\n  Yöntem: %s\n", sess.Type, desc)
+	return 0
+}
+
+// currentUser test bildiriminde örnek yol için kullanıcı adını döner.
+func currentUser() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return "kullanici"
+}
+
+func showFile(lg zerolog.Logger, deliv *delivery, path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var note localnotify.Notification
+	if err := json.Unmarshal(data, &note); err != nil {
+		lg.Warn().Err(err).Str("file", filepath.Base(path)).Msg("bildirim dosyası çözülemedi")
+		return
+	}
+	if err := deliv.show(note); err != nil {
+		lg.Warn().Err(err).Str("title", note.Title).Msg("bildirim gösterilemedi")
+		return
+	}
+	lg.Info().Str("title", note.Title).Msg("bildirim gösterildi")
+}
