@@ -42,6 +42,9 @@ topolojilerini, bileşenleri, portları ve veri akışını tanımlar.
 > İç portlar (5432/6379/9200/9300) yalnızca güvenilir iç ağa/host'lara açılır.
 > Yalnızca 8443 ve 9443 dış uç noktalara/yöneticilere açılmalıdır.
 
+> Prometheus metrik toplama ayrı port açmaz: `GET /metrics` 9443 üzerinden,
+> `METRICS_TOKEN` ortam değişkeniyle tanımlanan statik token ile korunarak sunulur.
+
 ---
 
 ## 3. Topoloji Seçenekleri
@@ -132,6 +135,21 @@ topolojilerini, bileşenleri, portları ve veri akışını tanımlar.
 
 ---
 
+## 4.1 Lisans
+
+- Lisans dosyası **yalnızca app düğümünde** durur:
+  `/var/lib/dlp-server/license.lic` (`LICENSE_FILE` env ile değiştirilebilir).
+  Ed25519 imzalıdır; sunucuya gömülü public key ile açılışta ve panelden
+  yüklemede doğrulanır.
+- Lisanssız kurulum **demo modda** çalışır (en fazla 3 ajan). Süresi dolan
+  lisansta mevcut ajanlar izlenmeye devam eder, **yeni ajan kaydı (enrollment)
+  reddedilir** — kayıt sınırı yalnızca app düğümünde, enrollment sırasında
+  uygulanır; worker düğümlerini etkilemez.
+- Lisans yükleme: panel **Ayarlar → Lisans** veya dosyayı yola kopyalayıp
+  servisi yeniden başlatma.
+
+---
+
 ## 5. Sertifika Mimarisi
 
 İki ayrı PKI hiyerarşisi vardır:
@@ -167,6 +185,24 @@ topolojilerini, bileşenleri, portları ve veri akışını tanımlar.
   **Kaybolursa şifreli sırlar geri alınamaz — yedekleyin.**
 - **Ajan politika cache'i** (`/var/lib/dlp-agent/policy.json`): AES-256-GCM,
   anahtar ajanın mTLS özel anahtarından türetilir (ayrı anahtar yönetimi yok).
+
+---
+
+## 5.1 Yedekleme Kontrol Listesi (app düğümü)
+
+Felaket kurtarma için düzenli yedeklenmesi gerekenler:
+
+| Öğe | Konum | Kaybolursa |
+|---|---|---|
+| PostgreSQL dump | `pg_dump dlp` | Tüm ajan/politika/olay/alarm kaydı gider. |
+| Sır anahtarı | `/var/lib/dlp-server/secret.key` | DB'deki şifreli sırlar (SMTP/LDAP/Kerberos) geri alınamaz. |
+| DLP CA | `/etc/dlp-server/certs/ca.{crt,key}` | Tüm ajanların yeniden enrollment'ı gerekir. |
+| JWT anahtarları | `/etc/dlp-server/certs/jwt_*.pem` | Aktif panel oturumları düşer (yeniden üretilebilir). |
+| Lisans dosyası | `/var/lib/dlp-server/license.lic` | Sunucu demo moda döner (dosya satıcıdan yeniden istenebilir). |
+| Yapılandırma | `/etc/dlp-server/config.env` | DB/Redis bağlantı bilgileri elle yeniden girilir. |
+
+> OpenSearch verisi yedek gerektirmez: PostgreSQL kaynak doğruluktur,
+> indeks yeniden oluşturulabilir.
 
 ---
 

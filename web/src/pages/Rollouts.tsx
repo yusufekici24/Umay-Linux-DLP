@@ -62,7 +62,7 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
 
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Hedef Sürüm"><input className="input text-sm" value={form.target_version} onChange={e => set('target_version', e.target.value)} placeholder="1.0.7" /></Field>
+            <Field label="Hedef Sürüm"><input className="input text-sm" value={form.target_version} onChange={e => set('target_version', e.target.value)} placeholder="örn. 1.1.0" /></Field>
             <Field label="Grup (boş = tüm ajanlar)">
               <select className="select text-sm" value={form.group_id} onChange={e => set('group_id', e.target.value)}>
                 <option value="">Tüm Ajanlar</option>
