@@ -14,6 +14,7 @@ import (
 
 	"github.com/linuxdlp/server/internal/auth"
 	"github.com/linuxdlp/server/internal/db/models"
+	"github.com/linuxdlp/server/internal/license"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
@@ -22,10 +23,18 @@ type EnrollmentHandler struct {
 	db     *gorm.DB
 	caCert *x509.Certificate
 	caKey  *rsa.PrivateKey
+	licMgr *license.Manager
 }
 
 func NewEnrollmentHandler(db *gorm.DB, caCert *x509.Certificate, caKey *rsa.PrivateKey) *EnrollmentHandler {
 	return &EnrollmentHandler{db: db, caCert: caCert, caKey: caKey}
+}
+
+// WithLicense lisans yöneticisini bağlar; bağlıysa Enroll ajan limiti ve
+// lisans süresini denetler.
+func (h *EnrollmentHandler) WithLicense(mgr *license.Manager) *EnrollmentHandler {
+	h.licMgr = mgr
+	return h
 }
 
 func (h *EnrollmentHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +139,17 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	if !tok.IsValid() {
 		writeError(w, http.StatusUnauthorized, "token süresi dolmuş veya kullanım limiti aşıldı")
 		return
+	}
+
+	// Lisans denetimi: kapsam (ajan sayısı) dolmuşsa veya lisans süresi
+	// geçmişse yeni ajan kaydı reddedilir; mevcut ajanlar etkilenmez.
+	if h.licMgr != nil {
+		var active int64
+		h.db.Model(&models.Agent{}).Where("status <> ?", "revoked").Count(&active)
+		if err := h.licMgr.EnrollCheck(active, time.Now()); err != nil {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 
 	block, _ := pem.Decode([]byte(req.CSR))

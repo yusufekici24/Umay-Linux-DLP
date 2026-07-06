@@ -516,6 +516,25 @@ export const versionAPI = {
   get: () => api.get<{ version: string; build_commit: string; build_date: string }>('/api/v1/version'),
 }
 
+export interface LicenseStatus {
+  status: 'licensed' | 'expired' | 'demo'
+  customer: string
+  license_id: string
+  expires_at: string | null
+  max_agents: number
+  used_agents: number
+  detail: string
+}
+
+export const licenseAPI = {
+  get: () => api.get<LicenseStatus>('/api/v1/license'),
+  upload: (content: string) =>
+    api.post<LicenseStatus>('/api/v1/license', content, {
+      headers: { 'Content-Type': 'application/json' },
+      transformRequest: [(d) => d],
+    }),
+}
+
 export interface AgentPackageInfo {
   version: string
   size_bytes: number

@@ -27,7 +27,7 @@ func TestClassify(t *testing.T) {
 
 func TestCommandBase(t *testing.T) {
 	cases := map[string]string{
-		"/usr/sbin/useradd -m ekici": "useradd",
+		"/usr/sbin/useradd -m yeniuser": "useradd",
 		"sudo su -":                  "sudo",
 		"curl https://x":             "curl",
 		"dd":                         "dd",

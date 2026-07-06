@@ -2,7 +2,11 @@
 
 set -e
 
-HOST="${DLP_HOST:-10.24.10.62}"
+# Yerel ortam ayarları (git dışı): scripts/.deploy.env içinde DLP_HOST vb. tanımlanabilir.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f "$SCRIPT_DIR/.deploy.env" ] && . "$SCRIPT_DIR/.deploy.env"
+
+HOST="${DLP_HOST:?DLP_HOST tanımlı değil. Ortam değişkeni olarak verin veya scripts/.deploy.env dosyasında tanımlayın.}"
 PORT="${DLP_PORT:-9443}"
 BASE="https://${HOST}:${PORT}"
 ADMIN_USER="${DLP_USER:-}"

@@ -11,13 +11,13 @@ func TestNotifyBody_TCKNFile(t *testing.T) {
 	rule := &apitypes.PolicyRule{ID: "6c22aaa8"}
 	details := map[string]string{
 		"match_types": "tckn",
-		"path":        "/home/ekici/Masaüstü/dlptest.docx",
+		"path":        "/home/kullanici/Masaüstü/dlptest.docx",
 	}
 	body := notifyBody(apitypes.ActionNotify, rule, details)
 
 	for _, want := range []string{
 		"Yasaklı içerik tespit edildi: T.C. Kimlik Numarası",
-		"Dosya: /home/ekici/Masaüstü/dlptest.docx",
+		"Dosya: /home/kullanici/Masaüstü/dlptest.docx",
 		"Uygulanan işlem: İşlem kayıt altına alındı ve yöneticiye bildirildi.",
 	} {
 		if !strings.Contains(body, want) {

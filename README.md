@@ -24,14 +24,14 @@ Aşağıdaki komutlarla agent ve server ayrı ayrı derlenir ve paketlenir.
 Agent derlemesi:
 
 ```bash
-cd /home/ekici/Belgeler/Projeler/Linuxdlp
+cd <proje-dizini>
 make deps-agent build-agent
 ```
 
 Server derlemesi:
 
 ```bash
-cd /home/ekici/Belgeler/Projeler/Linuxdlp
+cd <proje-dizini>
 make deps-server build-server
 ```
 
@@ -109,3 +109,10 @@ sudo journalctl -u dlp-server -f
 - Server sadece `server/` ve `packaging/server` ile ilgilidir.
 - `scripts/install-agent.sh` ve `scripts/install-server.sh` yükleme sürecini kolaylaştırır.
 - Paketleme için `dpkg-deb` ve Debian tabanlı bir sistem gereklidir.
+
+## Lisans
+
+LinuxDLP **tescilli (proprietary) yazılımdır** — açık kaynak değildir.
+Kullanım, geçerli bir ticari lisans sözleşmesine ve lisans anahtarına
+bağlıdır. Ayrıntılar için [LICENSE](LICENSE) ve [EULA.md](EULA.md)
+dosyalarına bakın. Lisans edinmek için: yusuf.142536@gmail.com

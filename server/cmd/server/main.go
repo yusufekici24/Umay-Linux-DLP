@@ -27,6 +27,7 @@ import (
 	"github.com/linuxdlp/server/internal/db"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/kerb"
+	"github.com/linuxdlp/server/internal/license"
 	"github.com/linuxdlp/server/internal/notify"
 	"github.com/linuxdlp/server/internal/revoke"
 	"github.com/linuxdlp/server/internal/search"
@@ -223,7 +224,26 @@ func main() {
 	reportHandler := api.NewReportHandler(gormDB)
 	auditHandler := api.NewAuditHandler(gormDB)
 	rbacHandler := api.NewRBACHandler(gormDB)
-	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey)
+	// Lisans: /var/lib altında tutulur — servis ProtectSystem=strict altında
+	// /etc'ye yazamaz; panelden yükleme için yazılabilir yol gerekir.
+	licenseFile := os.Getenv("LICENSE_FILE")
+	if licenseFile == "" {
+		licenseFile = "/var/lib/dlp-server/license.lic"
+	}
+	licenseMgr := license.NewManager(licenseFile)
+	switch licSt := licenseMgr.StatusNow(time.Now()); licSt.Status {
+	case "licensed":
+		log.Info().Str("customer", licSt.Customer).Int("max_agents", licSt.MaxAgents).
+			Time("expires_at", *licSt.ExpiresAt).Msg("lisans geçerli")
+	case "expired":
+		log.Warn().Str("customer", licSt.Customer).Msg("lisans SÜRESİ DOLMUŞ — yeni ajan kaydı kapalı")
+	default:
+		log.Warn().Int("max_agents", licSt.MaxAgents).Str("detail", licSt.Detail).
+			Msg("lisans yok — DEMO modda çalışılıyor")
+	}
+	licenseHandler := api.NewLicenseHandler(gormDB, licenseMgr)
+
+	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey).WithLicense(licenseMgr)
 	agentDebPath := os.Getenv("AGENT_DEB_PATH")
 	if agentDebPath == "" {
 		agentDebPath = "/opt/dlp-server/agent/dlp-agent.deb"
@@ -284,6 +304,9 @@ func main() {
 	}
 
 	adminMux.Handle("GET /api/v1/health/detailed", jwtMiddleware(http.HandlerFunc(healthHandler.Detailed)))
+
+	adminMux.Handle("GET /api/v1/license", jwtMiddleware(http.HandlerFunc(licenseHandler.Status)))
+	adminMux.Handle("POST /api/v1/license", jwtMiddleware(requireAdmin(http.HandlerFunc(licenseHandler.Upload))))
 
 	adminMux.Handle("GET /api/v1/agents", jwtMiddleware(http.HandlerFunc(agentHandler.List)))
 	// Not: Literal "revoked"/"crl.pem" path'leri {id} joker'inden önce eşleşir (Go 1.22 mux).

@@ -6,14 +6,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$SCRIPT_DIR/.."
 cd "$ROOT"
 
-SERVER_HOST="${SERVER_HOST:-10.24.10.62}"
+# Yerel ortam ayarları (git dışı): scripts/.deploy.env içinde SERVER_HOST vb. tanımlanabilir.
+[ -f "$SCRIPT_DIR/.deploy.env" ] && . "$SCRIPT_DIR/.deploy.env"
+
+SERVER_HOST="${SERVER_HOST:?SERVER_HOST tanımlı değil. Ortam değişkeni olarak verin veya scripts/.deploy.env dosyasında tanımlayın.}"
 SERVER_USER="${SERVER_USER:-root}"
 SERVER_BIN_PATH="/usr/bin/dlp-server"
 SERVER_WEB_PATH="/usr/share/dlp-server/web/dist"
 SERVER_AGENT_DEB_PATH="/opt/dlp-server/agent/dlp-agent.deb"
 SERVER_SERVICE="dlp-server"
 
-GO="${GO:-/home/ekici/.local/go/bin/go}"
+GO="${GO:-$(command -v go 2>/dev/null || echo "$HOME/.local/go/bin/go")}"
 AGENT_VERSION="$(cat agent/VERSION 2>/dev/null || echo 1.0.0)"
 BUILD_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
 BUILD_DATE="$(date -u +%Y-%m-%d)"

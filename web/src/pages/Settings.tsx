@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Save, TestTube, Users, Bell, Database, Cpu, Shield, Download, RefreshCw, Terminal, KeyRound, Upload, CheckCircle2, ShieldCheck } from 'lucide-react'
-import { settingsAPI, ldapAPI, agentPackageAPI, notifyAPI, kerberosAPI, type AppSetting } from '../api/client'
+import { Save, TestTube, Users, Bell, Database, Cpu, Shield, Download, RefreshCw, Terminal, KeyRound, Upload, CheckCircle2, ShieldCheck, BadgeCheck } from 'lucide-react'
+import { settingsAPI, ldapAPI, agentPackageAPI, notifyAPI, kerberosAPI, licenseAPI, type AppSetting } from '../api/client'
 import RoleManager from '../components/RoleManager'
 
-type Section = 'general' | 'rbac' | 'ldap' | 'kerberos' | 'notifications' | 'features' | 'retention' | 'agent'
+type Section = 'general' | 'rbac' | 'ldap' | 'kerberos' | 'notifications' | 'features' | 'retention' | 'agent' | 'license'
 
 function SettingRow({ label, settingKey, value, onChange, type = 'text', hint }: {
   label: string; settingKey: string; value: string; onChange: (k: string, v: string) => void;
@@ -87,6 +87,31 @@ export default function Settings() {
     enabled: section === 'agent',
     retry: false,
   })
+
+  const { data: licenseInfo, refetch: refetchLicense } = useQuery({
+    queryKey: ['license'],
+    queryFn: () => licenseAPI.get().then(r => r.data),
+    enabled: section === 'license',
+    retry: false,
+  })
+  const [licMsg, setLicMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [licUploading, setLicUploading] = useState(false)
+
+  async function uploadLicense(file: File) {
+    setLicMsg(null)
+    setLicUploading(true)
+    try {
+      const content = await file.text()
+      await licenseAPI.upload(content)
+      setLicMsg({ ok: true, text: 'Lisans yüklendi ve etkinleştirildi.' })
+      refetchLicense()
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+      setLicMsg({ ok: false, text: msg ?? 'Lisans yüklenemedi.' })
+    } finally {
+      setLicUploading(false)
+    }
+  }
 
   const settings: Record<string, string> = {}
   rawSettings.forEach(s => { settings[s.key] = s.value })
@@ -171,6 +196,7 @@ export default function Settings() {
     { key: 'notifications', label: 'Bildirimler',     icon: Bell },
     { key: 'features',      label: 'Özellikler',      icon: Shield },
     { key: 'retention',     label: 'Saklama',         icon: Database },
+    { key: 'license',       label: 'Lisans',          icon: BadgeCheck },
   ]
 
   return (
@@ -574,6 +600,75 @@ ENROLLMENT_TOKEN=<otomatik-dolu>`}
               <SettingRow label="Alarm Saklama Süresi (gün)" settingKey="alert_retention_days" value={merged.alert_retention_days ?? '365'} onChange={set} type="number" />
               <SettingRow label="OpenSearch URL" settingKey="opensearch_url" value={merged.opensearch_url ?? ''} onChange={set} hint="http://localhost:9200" />
               <SettingRow label="OpenSearch Index" settingKey="opensearch_index" value={merged.opensearch_index ?? 'linuxdlp-events'} onChange={set} />
+            </>
+          )}
+
+          {section === 'license' && (
+            <>
+              <h2 className="text-sm font-semibold text-gray-300">Ürün Lisansı</h2>
+              <p className="text-xs text-gray-500 -mt-1">
+                LinuxDLP tescilli yazılımdır; kullanım kapsamı (ajan sayısı, süre) lisans
+                anahtarıyla belirlenir. Lisanssız kurulumlar demo modda çalışır.
+              </p>
+
+              {licenseInfo && (
+                <div className="text-xs rounded-lg border border-gray-800 bg-gray-900/40 px-3 py-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-gray-400">Durum</span>
+                    <span className={`font-semibold ${
+                      licenseInfo.status === 'licensed' ? 'text-green-400'
+                      : licenseInfo.status === 'expired' ? 'text-red-400' : 'text-yellow-400'
+                    }`}>
+                      {licenseInfo.status === 'licensed' ? 'Lisanslı'
+                        : licenseInfo.status === 'expired' ? 'Süresi Dolmuş' : 'Demo Mod'}
+                    </span>
+                  </div>
+                  {licenseInfo.customer && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-400">Müşteri</span>
+                      <span className="text-gray-200">{licenseInfo.customer}</span>
+                    </div>
+                  )}
+                  {licenseInfo.license_id && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-400">Lisans ID</span>
+                      <span className="text-gray-300 font-mono">{licenseInfo.license_id}</span>
+                    </div>
+                  )}
+                  {licenseInfo.expires_at && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-400">Süre sonu</span>
+                      <span className="text-gray-200">{new Date(licenseInfo.expires_at).toLocaleDateString('tr-TR')}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-gray-400">Ajan kullanımı</span>
+                    <span className={`font-mono ${licenseInfo.used_agents >= licenseInfo.max_agents ? 'text-red-400' : 'text-gray-200'}`}>
+                      {licenseInfo.used_agents} / {licenseInfo.max_agents}
+                    </span>
+                  </div>
+                  {licenseInfo.detail && (
+                    <p className="text-yellow-500/80 pt-1 border-t border-gray-800">{licenseInfo.detail}</p>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs text-gray-400">Lisans dosyası yükle (.lic)</label>
+                <input
+                  type="file"
+                  accept=".lic,application/json"
+                  disabled={licUploading}
+                  onChange={e => { const f = e.target.files?.[0]; if (f) uploadLicense(f); e.target.value = '' }}
+                  className="block text-xs text-gray-400 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white file:text-xs file:cursor-pointer hover:file:bg-blue-500"
+                />
+                {licMsg && (
+                  <p className={`text-xs ${licMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{licMsg.text}</p>
+                )}
+                <p className="text-xs text-gray-600">
+                  Lisans edinmek veya kapsam genişletmek için satıcınızla iletişime geçin.
+                </p>
+              </div>
             </>
           )}
         </div>

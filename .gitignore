@@ -3,6 +3,9 @@
 release_private_key.pem
 *release_private_key*.pem
 release_priv*.pem
+# Lisans imza anahtarı ve üretilen müşteri lisansları
+*license_private_key*.pem
+*.lic
 # CA / TLS sertifika ve anahtarları
 *.key
 *.crt
@@ -15,6 +18,8 @@ setup.conf
 .env.*
 # Yerel yayınlama aracı — repoya girmez
 scripts/release.sh
+# Yerel dağıtım ortam değişkenleri (iç IP vb.)
+scripts/.deploy.env
 
 # ── Derleme çıktıları ───────────────────────────────────────────
 /dlp-agent

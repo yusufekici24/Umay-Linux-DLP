@@ -1,7 +1,6 @@
 AGENT_VERSION  := $(strip $(shell cat agent/VERSION 2>/dev/null || echo 1.0.0))
 SERVER_VERSION := $(strip $(shell cat server/VERSION 2>/dev/null || echo 1.0.0))
-GOPATH_BIN     := /home/ekici/.local/go/bin/go
-GO             := $(GOPATH_BIN)
+GO             ?= $(shell command -v go 2>/dev/null || echo $(HOME)/.local/go/bin/go)
 
 BUILD_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_DATE   := $(shell date -u +%Y-%m-%d)
@@ -88,6 +87,26 @@ agent-keygen:
 agent-sign:
 	cd agent && $(GO) run ./tools/agentsign sign \
 		--key $(RELEASE_KEY) --version $(AGENT_VERSION) --binary ../dlp-agent
+
+# license-keygen: müşteri lisanslarını imzalamak için Ed25519 anahtar çifti
+# üretir. Public key sunucuya gömülür (internal/license/license_pubkey.pem),
+# private key repo DIŞINA yazılır. Sonra sunucuyu yeniden derleyin.
+LICENSE_KEY ?= $(HOME)/.dlp-release/license_private_key.pem
+
+license-keygen:
+	mkdir -p $(dir $(LICENSE_KEY)) && chmod 700 $(dir $(LICENSE_KEY))
+	cd server && $(GO) run ./tools/licensegen keygen --priv-out $(LICENSE_KEY)
+
+# license-issue: müşteri lisans dosyası üretir.
+# Örnek: make license-issue CUSTOMER="Örnek A.Ş." EXPIRES=2027-12-31 MAX_AGENTS=100
+license-issue:
+	@test -n "$(CUSTOMER)" || (echo "HATA: CUSTOMER= zorunlu"; exit 1)
+	@test -n "$(EXPIRES)" || (echo "HATA: EXPIRES=YYYY-AA-GG zorunlu"; exit 1)
+	@test -n "$(MAX_AGENTS)" || (echo "HATA: MAX_AGENTS= zorunlu"; exit 1)
+	cd server && $(GO) run ./tools/licensegen issue \
+		--key $(LICENSE_KEY) --customer "$(CUSTOMER)" \
+		--expires $(EXPIRES) --max-agents $(MAX_AGENTS) --out ../linuxdlp-lisans.lic
+	@echo "Lisans dosyası: linuxdlp-lisans.lic"
 
 build-server:
 	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
