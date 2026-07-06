@@ -13,6 +13,8 @@ packaging/agent/etc/dlp-agent/certs/
 setup.conf
 .env
 .env.*
+# Yerel yayınlama aracı — repoya girmez
+scripts/release.sh
 
 # ── Derleme çıktıları ───────────────────────────────────────────
 /dlp-agent
