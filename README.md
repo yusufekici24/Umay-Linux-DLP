@@ -110,6 +110,12 @@ sudo journalctl -u dlp-server -f
 - `scripts/install-agent.sh` ve `scripts/install-server.sh` yükleme sürecini kolaylaştırır.
 - Paketleme için `dpkg-deb` ve Debian tabanlı bir sistem gereklidir.
 
+## Dokümantasyon
+
+- **[Kullanım Kılavuzu](docs/KULLANIM_KILAVUZU.md)** — kurulum, yapılandırma,
+  panel kullanımı, politika yönetimi ve sorun giderme.
+- [Dağıtım Topolojisi](docs/TOPOLOGY.md) — tek-node'dan 4-node'a ölçekleme.
+
 ## Lisans
 
 LinuxDLP **tescilli (proprietary) yazılımdır** — açık kaynak değildir.
