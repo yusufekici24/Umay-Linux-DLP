@@ -73,6 +73,8 @@ function DetailRow({ details }: { details: Record<string, string> }) {
             k === 'matched_value' ? 'text-yellow-400 font-mono' :
             k === 'match_types'  ? 'text-orange-400' :
             k === 'path'         ? 'text-blue-300 font-mono' :
+            k === 'command' || k === 'cmdline' ? 'text-teal-300 font-mono' :
+            k === 'user' || k === 'login_user' ? 'text-amber-300' :
             k === 'action_taken' ? 'text-red-400' :
             'text-gray-200'
           }`}>
@@ -156,7 +158,8 @@ function EventDrawer({ event, onClose }: { event: DLPEvent; onClose: () => void 
                   <span className="text-xs text-gray-500 break-words">{k.replace(/_/g, ' ')}</span>
                   <span className={`text-xs break-all ${
                     k === 'matched_value' ? 'text-yellow-400 font-mono' :
-                    k === 'path' || k === 'command' ? 'text-blue-300 font-mono' :
+                    k === 'path' || k === 'command' || k === 'cmdline' ? 'text-blue-300 font-mono' :
+                    k === 'user' || k === 'login_user' ? 'text-amber-300' :
                     'text-gray-200'
                   }`}>{String(details[k])}</span>
                 </div>
