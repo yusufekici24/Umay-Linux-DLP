@@ -16,7 +16,7 @@ const EVENT_TYPES = [
   'command_executed', 'file_quarantined', 'agent_audit_anomaly',
 ]
 
-const PRIORITY_KEYS = ['path', 'remote_addr', 'matched_value', 'match_types', 'app', 'rule_description', 'devname', 'id_vendor', 'id_model', 'user', 'from', 'to', 'subject']
+const PRIORITY_KEYS = ['command', 'cmdline', 'user', 'login_user', 'path', 'remote_addr', 'matched_value', 'match_types', 'app', 'rule_description', 'devname', 'id_vendor', 'id_model', 'from', 'to', 'subject']
 
 const HIDDEN_KEYS = new Set(['hostname', 'rule_id', 'rule_tags'])
 

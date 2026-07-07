@@ -35,6 +35,27 @@ const TYPE_LABELS: Record<string, string> = {
   screenshot_attempt:   'Ekran Görüntüsü',
   risky_process:        'Riskli Uygulama',
   ocr_sensitive_data:   'OCR — Hassas Veri',
+  command_executed:     'Komut Çalıştırıldı',
+  file_quarantined:     'Dosya Karantinaya Alındı',
+  agent_audit_anomaly:  'Ajan Denetim Anomalisi',
+}
+
+const COMMAND_CATEGORY_LABELS: Record<string, string> = {
+  hesap:    'Hesap Yönetimi',
+  yetki:    'Yetki Yükseltme',
+  sizdirma: 'Veri Sızdırma Aracı',
+  sistem:   'Sistem / Kalıcılık',
+}
+
+// Komutu çalıştıran kullanıcıyı okunur biçimde döner. sudo/su altında
+// çalıştırılmışsa efektif kullanıcı (örn. root) ile oturumu açan asıl
+// kullanıcı (login_user) birlikte gösterilir: "root (oturum: yusuf)".
+function describeCommandUser(d: Record<string, string>): string {
+  if (!d.user) return ''
+  if (d.login_user && d.login_user !== d.user) {
+    return `${d.user} (oturum: ${d.login_user})`
+  }
+  return d.user
 }
 
 const MATCH_TYPE_LABELS: Record<string, string> = {
@@ -122,6 +143,17 @@ function describeEvent(event: DLPEvent | undefined): { title: string; detail: st
         title: label,
         detail: matchPart || 'Görüntüde hassas veri tespit edildi',
       }
+    case 'command_executed': {
+      const who = describeCommandUser(d)
+      return {
+        title: d.command ? `${label}: ${d.command}` : label,
+        detail: [
+          who ? `Kullanıcı: ${who}` : '',
+          d.cmdline,
+          COMMAND_CATEGORY_LABELS[d.category ?? ''] ?? '',
+        ].filter(Boolean).join(' · ') || '?',
+      }
+    }
     default:
       return {
         title: label,
@@ -198,6 +230,7 @@ function TriageDrawer({ alert, onClose }: { alert: Alert; onClose: () => void })
             <p className="text-[11px] text-gray-600 mt-1">
               {format(new Date(current.created_at), 'dd.MM.yyyy HH:mm:ss')} ·{' '}
               {current.event?.details?.hostname ?? current.event?.agent_id?.slice(0, 8)}
+              {current.event?.details?.user && ` · Kullanıcı: ${describeCommandUser(current.event.details)}`}
             </p>
             {current.resolved_by && (current.status === 'resolved' || current.status === 'false_positive') && (
               <p className="text-[11px] text-green-500/80 mt-1">
@@ -460,6 +493,12 @@ export default function Alerts() {
                       <span className="text-xs text-gray-600 font-mono">
                         {alert.event?.agent_id?.slice(0, 8) ?? '—'}…
                       </span>
+                    )}
+                    {alert.event?.details?.user && (
+                      <div className="text-[11px] text-gray-500 mt-0.5 truncate"
+                           title={describeCommandUser(alert.event.details)}>
+                        {describeCommandUser(alert.event.details)}
+                      </div>
                     )}
                     {actionTaken && (
                       <span className={`mt-1 inline-block text-xs px-1.5 py-0.5 rounded border ${
