@@ -245,7 +245,13 @@ export default function Dashboard() {
               const d = alert.event?.details ?? {}
               const host = d.hostname || alert.event?.agent_id?.slice(0, 8) || '—'
               const typeLabel = (alert.event?.type ?? '').replace(/_/g, ' ') || 'olay'
-              const detail = d.rule_description || d.matched_value || d.path || d.match_types || ''
+              // Komut alarmlarında kim (sudo/su altında oturum sahibiyle birlikte)
+              // neyi çalıştırdı göster; diğer türlerde mevcut alanlara düşülür.
+              const who = d.login_user && d.login_user !== d.user
+                ? `${d.user} (oturum: ${d.login_user})` : d.user
+              const detail = d.cmdline
+                ? [who, d.cmdline].filter(Boolean).join(' → ')
+                : (d.rule_description || d.matched_value || d.path || d.match_types || '')
               return (
                 <Link
                   to="/alerts"

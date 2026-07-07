@@ -676,8 +676,10 @@ const (
 Önem Derecesi : {{severity}}
 Olay Türü     : {{type_label}}
 İstemci       : {{hostname}}
+Kullanıcı     : {{user}}
 Zaman         : {{timestamp}}
 
+Komut         : {{cmdline}}
 Tespit Edilen : {{match_types}}
 Değer         : {{matched_value}}
 Kural         : {{rule_description}}
@@ -702,6 +704,9 @@ var eventTypeLabels = map[string]string{
 	"print_sensitive":     "Yazdırma Hassas Veri",
 	"screenshot_attempt":  "Ekran Görüntüsü",
 	"risky_process":       "Riskli Uygulama",
+	"command_executed":    "Komut Çalıştırıldı",
+	"file_quarantined":    "Dosya Karantinaya Alındı",
+	"agent_audit_anomaly": "Ajan Denetim Anomalisi",
 }
 
 func alertTemplateVars(alert models.Alert, event models.Event) map[string]string {
@@ -719,6 +724,12 @@ func alertTemplateVars(alert models.Alert, event models.Event) map[string]string
 	if label == "" {
 		label = event.Type
 	}
+	// Komut alarmlarında kullanıcı: sudo/su altında efektif kullanıcı (örn.
+	// root) ile oturumu açan asıl kullanıcı farklıysa ikisi birlikte gösterilir.
+	userVal := get("user")
+	if lu := details["login_user"]; lu != "" && lu != details["user"] {
+		userVal = details["user"] + " (oturum: " + lu + ")"
+	}
 	return map[string]string{
 		"severity":         strings.ToUpper(alert.Severity),
 		"type":             event.Type,
@@ -732,6 +743,10 @@ func alertTemplateVars(alert models.Alert, event models.Event) map[string]string
 		"rule_description": get("rule_description"),
 		"path":             get("path"),
 		"action":           get("action_taken"),
+		"user":             userVal,
+		"login_user":       get("login_user"),
+		"command":          get("command"),
+		"cmdline":          get("cmdline"),
 		"details":          string(event.Details),
 	}
 }
