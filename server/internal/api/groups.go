@@ -47,11 +47,21 @@ func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
 	var req groupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		writeError(w, http.StatusBadRequest, "grup adı gerekli")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "geçersiz istek")
 		return
 	}
-	group := models.AgentGroup{Name: req.Name, Description: req.Description}
+	name, ok := validName(req.Name, 128)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "grup adı gerekli (en fazla 128 karakter)")
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
+		return
+	}
+	group := models.AgentGroup{Name: name, Description: desc}
 	if err := h.db.Create(&group).Error; err != nil {
 		writeError(w, http.StatusConflict, "grup oluşturulamadı (ad benzersiz olmalı)")
 		return
@@ -74,13 +84,23 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req groupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		writeError(w, http.StatusBadRequest, "grup adı gerekli")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "geçersiz istek")
 		return
 	}
-	h.db.Model(&group).Updates(map[string]any{"name": req.Name, "description": req.Description})
+	name, ok := validName(req.Name, 128)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "grup adı gerekli (en fazla 128 karakter)")
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
+		return
+	}
+	h.db.Model(&group).Updates(map[string]any{"name": name, "description": desc})
 	writeAudit(h.db, "admin", claims.ActorID, "group.update", "agent_group",
-		r.PathValue("id"), extractIP(r), "grup güncellendi: "+req.Name)
+		r.PathValue("id"), extractIP(r), "grup güncellendi: "+name)
 	writeJSON(w, http.StatusOK, group)
 }
 

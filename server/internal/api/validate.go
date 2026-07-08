@@ -1,9 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -75,4 +77,52 @@ func orderByWhitelist(field, fallback string, allowed map[string]string) string 
 		return col
 	}
 	return fallback
+}
+
+// stripControl kontrol karakterlerini (C0 + DEL) ayıklar. Depolanan/gösterilen
+// alanlara terminal kaçış dizileri, satır sonu enjeksiyonu ve NUL girmesini
+// engeller.
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// validName ad/etiket alanlarını temizler ve doğrular: baştaki/sondaki boşluk
+// kırpılır, kontrol karakterleri ayıklanır; sonuç boş olmamalı ve maxRunes'u
+// aşmamalıdır. Temiz değeri ve geçerlilik durumunu döndürür.
+func validName(raw string, maxRunes int) (string, bool) {
+	clean := strings.TrimSpace(stripControl(raw))
+	if clean == "" || utf8.RuneCountInString(clean) > maxRunes {
+		return "", false
+	}
+	return clean, true
+}
+
+// validOptionalText açıklama/not gibi zorunlu olmayan serbest metin alanlarını
+// temizler; boş olabilir ama maxRunes'u aşamaz.
+func validOptionalText(raw string, maxRunes int) (string, bool) {
+	clean := stripControl(raw)
+	if utf8.RuneCountInString(clean) > maxRunes {
+		return "", false
+	}
+	return clean, true
+}
+
+// validJSONArray raw'ın geçerli bir JSON dizisi olduğunu, boyutunun maxBytes'ı
+// ve eleman sayısının maxItems'ı aşmadığını doğrular. Politika kuralı gibi
+// istemciden gelen jsonb alanlarının şişirilerek çöp veriyle doldurulmasını
+// (ve devasa payload'ları) engeller.
+func validJSONArray(raw json.RawMessage, maxBytes, maxItems int) bool {
+	if len(raw) == 0 || len(raw) > maxBytes {
+		return false
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return false
+	}
+	return len(arr) <= maxItems
 }

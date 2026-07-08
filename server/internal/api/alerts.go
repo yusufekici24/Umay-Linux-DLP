@@ -33,6 +33,10 @@ func (h *AlertHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if severity := q.Get("severity"); severity != "" {
+		if !inEnum(severity, "info", "warning", "critical") {
+			writeError(w, http.StatusBadRequest, "geçersiz önem derecesi")
+			return
+		}
 		query = query.Where("severity = ?", severity)
 	}
 
@@ -44,6 +48,10 @@ func (h *AlertHandler) List(w http.ResponseWriter, r *http.Request) {
 		query = query.Where("status = ?", status)
 	}
 	if assignee := q.Get("assigned_to"); assignee != "" {
+		if !validLen(assignee, 128) {
+			writeError(w, http.StatusBadRequest, "geçersiz atama filtresi")
+			return
+		}
 		query = query.Where("assigned_to = ?", assignee)
 	}
 

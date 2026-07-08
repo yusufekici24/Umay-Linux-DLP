@@ -81,13 +81,17 @@ func RequireRole(roles ...string) func(http.Handler) http.Handler {
 	}
 }
 
-func RateLimiter(redisClient *cache.Client, limit int, window time.Duration) func(http.Handler) http.Handler {
+func RateLimiter(redisClient *cache.Client, limit int, window time.Duration, trustedProxies []string) func(http.Handler) http.Handler {
+	proxies := make(map[string]bool, len(trustedProxies))
+	for _, p := range trustedProxies {
+		proxies[p] = true
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := r.RemoteAddr
-			if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-				ip = strings.Split(forwarded, ",")[0]
-			}
+			// İstemci IP'si yalnızca güvenilen proxy'lerden gelen X-Forwarded-For
+			// başlığıyla belirlenir; aksi halde saldırgan başlığı taklit ederek
+			// her istekte taze bir kova (bucket) alıp limiti aşabilirdi.
+			ip := RealIP(r, proxies)
 			key := "rate:" + r.URL.Path + ":" + ip
 
 			count, err := redisClient.Incr(r.Context(), key)

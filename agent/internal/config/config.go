@@ -123,6 +123,7 @@ monitor:
     - "/home"
     - "/tmp"
     - "/media"
+    - "/run/media"
     - "/mnt"
   # Bu listeye ek olarak agent ayrıca browser cache, IDE cache, node_modules,
   # /var/cache, /var/log, paket yöneticisi cache'leri gibi yaygın gürültü

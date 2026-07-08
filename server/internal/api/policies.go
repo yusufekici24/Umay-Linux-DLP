@@ -51,6 +51,37 @@ type policyRequest struct {
 	Enabled    bool            `json:"enabled"`
 }
 
+const (
+	maxPolicyNameRunes  = 128
+	maxPolicyJSONBytes  = 256 * 1024
+	maxPolicyArrayItems = 500
+)
+
+// validatePolicyInput politika Create/Update için ortak girdi doğrulaması yapar.
+// Adı temizler; kurallar/hariç tutmaların geçerli, sınırlı boyutta JSON dizisi
+// olmasını ve agent_id'nin (varsa) UUID olmasını zorlar. msg boşsa girdi
+// geçerlidir. Girdi doğrulaması olmadan bu uçlar sızma testlerinde çöp veriyle
+// (aşırı uzun ad, devasa/ bozuk jsonb) doldurulabiliyordu.
+func validatePolicyInput(req *policyRequest) (name string, rules, excls json.RawMessage, msg string) {
+	name, ok := validName(req.Name, maxPolicyNameRunes)
+	if !ok {
+		return "", nil, nil, "politika adı gerekli (en fazla 128 karakter)"
+	}
+	if !validJSONArray(req.Rules, maxPolicyJSONBytes, maxPolicyArrayItems) {
+		return "", nil, nil, "kurallar geçerli bir JSON dizisi olmalı (en fazla 500 öğe)"
+	}
+	excls = req.Exclusions
+	if len(excls) == 0 {
+		excls = json.RawMessage("[]")
+	} else if !validJSONArray(excls, maxPolicyJSONBytes, maxPolicyArrayItems) {
+		return "", nil, nil, "hariç tutmalar geçerli bir JSON dizisi olmalı (en fazla 500 öğe)"
+	}
+	if req.AgentID != nil && *req.AgentID != "" && !isValidUUID(*req.AgentID) {
+		return "", nil, nil, "geçersiz agent_id"
+	}
+	return name, req.Rules, excls, ""
+}
+
 func (h *PolicyHandler) List(w http.ResponseWriter, r *http.Request) {
 	var policies []models.Policy
 	if err := h.db.Order("updated_at DESC").Find(&policies).Error; err != nil {
@@ -68,20 +99,16 @@ func (h *PolicyHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "geçersiz istek")
 		return
 	}
-	if req.Name == "" || len(req.Rules) == 0 {
-		writeError(w, http.StatusBadRequest, "ad ve kurallar gerekli")
+	name, rules, excls, msg := validatePolicyInput(&req)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-
-	excls := req.Exclusions
-	if len(excls) == 0 {
-		excls = json.RawMessage("[]")
-	}
 	policy := models.Policy{
-		Name:       req.Name,
+		Name:       name,
 		AgentID:    req.AgentID,
 		GroupID:    req.GroupID,
-		Rules:      req.Rules,
+		Rules:      rules,
 		Exclusions: excls,
 		Enabled:    req.Enabled,
 		Version:    1,
@@ -119,16 +146,16 @@ func (h *PolicyHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "geçersiz istek")
 		return
 	}
-
-	excls := req.Exclusions
-	if len(excls) == 0 {
-		excls = json.RawMessage("[]")
+	name, rules, excls, msg := validatePolicyInput(&req)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
 	}
 	h.db.Model(&policy).Updates(map[string]any{
-		"name":       req.Name,
+		"name":       name,
 		"agent_id":   req.AgentID,
 		"group_id":   req.GroupID,
-		"rules":      req.Rules,
+		"rules":      rules,
 		"exclusions": excls,
 		"enabled":    req.Enabled,
 		"version":    policy.Version + 1,

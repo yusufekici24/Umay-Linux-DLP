@@ -244,6 +244,27 @@ func realMain() int {
 	return exitCode
 }
 
+// mergePaths base listesine extra yollarını (zaten yoksa) ekler; sıra korunur.
+func mergePaths(base, extra []string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, p := range base {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, p := range extra {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
 func startMonitors(
 	cfg *agentconfig.Config,
 	eng *policy.Engine,
@@ -255,8 +276,13 @@ func startMonitors(
 	reg *monitorRegistry,
 ) {
 	if features.FileMonitoring() {
+		// Çıkarılabilir ortam (USB/harici disk) mount köklerini her zaman izle;
+		// yapılandırma bunları atlasa bile USB veri sızıntısı izlemesi çalışır.
+		// FileMonitor bu kökleri periyodik yeniden tarar, dolayısıyla ajan
+		// başladığında henüz bağlı olmayan cihazlar da sonradan yakalanır.
+		watchPaths := mergePaths(cfg.Monitor.WatchPaths, monitor.MediaMountRoots)
 		fm, err := monitor.NewFileMonitor(
-			cfg.Monitor.WatchPaths,
+			watchPaths,
 			cfg.Monitor.ExcludePaths,
 			cfg.Monitor.MaxFileSizeMB,
 			eng, rep,
