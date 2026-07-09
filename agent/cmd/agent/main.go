@@ -63,6 +63,12 @@ func (r *monitorRegistry) snapshot() map[string]string {
 
 var agentVersion = version.String()
 
+// maxServerMessageBytes sunucudan alınan tek bir mesajın/yanıtın (WS politika
+// stream'i ve policies/active yanıtı) üst sınırıdır. Ele geçirilmiş/sahte bir
+// sunucunun sınırsız veriyle ajan belleğini tüketmesini engeller; politika +
+// gömülü parmak izleri için fazlasıyla geniştir.
+const maxServerMessageBytes = 16 << 20 // 16 MiB
+
 func main() {
 	os.Exit(realMain())
 }
@@ -405,6 +411,10 @@ func connectPolicyStream(
 		}
 
 		backoff.Reset()
+		// WS mesaj boyutu tavanı: ele geçirilmiş/sahte bir sunucunun devasa bir
+		// mesajla ajanı bellek tüketimine sürüklemesini engeller. Sınırı aşan
+		// mesaj bağlantıyı düşürür (yeniden bağlanılır).
+		conn.SetReadLimit(maxServerMessageBytes)
 		log.Info().Msg("politika stream bağlantısı kuruldu")
 		readPolicyStream(conn, client, cfg.Server.URL, agentID, eng, features, fpDB, cmdHandler)
 		conn.Close()
@@ -532,7 +542,10 @@ func fetchPolicy(client *http.Client, serverURL, agentID string, eng *policy.Eng
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	// Yanıt gövdesini sınırla: ele geçirilmiş bir sunucunun sınırsız veriyle
+	// ajan belleğini tüketmesini engeller (politika + gömülü parmak izleri için
+	// fazlasıyla geniş tavan).
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxServerMessageBytes))
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("sunucu %d döndürdü: %.300s", resp.StatusCode, string(body))

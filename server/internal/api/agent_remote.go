@@ -86,8 +86,7 @@ func (h *AgentRemoteHandler) ReportHealth(w http.ResponseWriter, r *http.Request
 
 func (h *AgentRemoteHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var req commandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek gövdesi")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if msg := validateUpdateRequest(&req); msg != "" {
@@ -143,8 +142,7 @@ func (h *AgentRemoteHandler) GroupRestart(w http.ResponseWriter, r *http.Request
 
 func (h *AgentRemoteHandler) GroupUpdate(w http.ResponseWriter, r *http.Request) {
 	var req commandRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek gövdesi")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if msg := validateUpdateRequest(&req); msg != "" {
@@ -308,7 +306,10 @@ func (h *AgentRemoteHandler) sendQuarantineCommand(w http.ResponseWriter, r *htt
 	var body struct {
 		Stored string `json:"stored"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Stored == "" {
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if !validLen(body.Stored, 256) || body.Stored == "" {
 		writeError(w, http.StatusBadRequest, "stored (karantina id) zorunlu")
 		return
 	}

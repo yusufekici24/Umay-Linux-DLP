@@ -79,8 +79,7 @@ func (h *AlertHandler) UpdateTriage(w http.ResponseWriter, r *http.Request) {
 		AssignedTo *string `json:"assigned_to"`
 		Resolution *string `json:"resolution"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek gövdesi")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -179,19 +178,19 @@ func (h *AlertHandler) AddComment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Body string `json:"body"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Body) == 0 {
-		writeError(w, http.StatusBadRequest, "yorum metni gerekli")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !validLen(req.Body, 2000) {
-		writeError(w, http.StatusBadRequest, "yorum çok uzun")
+	body, ok := validName(req.Body, 2000)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "yorum metni gerekli (en fazla 2000 karakter)")
 		return
 	}
 
 	comment := models.AlertComment{
 		AlertID: alertID,
 		Author:  h.usernameOf(claims.ActorID),
-		Body:    req.Body,
+		Body:    body,
 	}
 	if err := h.db.Create(&comment).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, "yorum kaydedilemedi")

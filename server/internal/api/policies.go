@@ -95,13 +95,16 @@ func (h *PolicyHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
 
 	var req policyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	name, rules, excls, msg := validatePolicyInput(&req)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if overResourceCap(h.db, &models.Policy{}, maxPolicies) {
+		writeError(w, http.StatusConflict, "politika sayısı üst sınıra ulaştı; kullanılmayan politikaları silin")
 		return
 	}
 	policy := models.Policy{
@@ -142,8 +145,7 @@ func (h *PolicyHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req policyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	name, rules, excls, msg := validatePolicyInput(&req)

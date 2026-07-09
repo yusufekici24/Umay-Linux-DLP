@@ -101,7 +101,31 @@ func Load(path string) (*Config, error) {
 		cfg.Agent.HealthAddr = "127.0.0.1:9090"
 	}
 
+	// Sayısal alanları makul aralıklara sıkıştır: kurcalanmış/hatalı bir
+	// yapılandırmanın (örn. devasa kuyruk veya tampon) ajanı bellek/disk
+	// tüketimine sürüklemesini engeller.
+	cfg.Monitor.MaxFileSizeMB = clampInt(cfg.Monitor.MaxFileSizeMB, 1, 2048, 100)
+	cfg.Monitor.QuarantineRetentionDays = clampInt(cfg.Monitor.QuarantineRetentionDays, 1, 3650, 60)
+	cfg.Reporter.BatchSize = clampInt(cfg.Reporter.BatchSize, 1, 1000, 10)
+	cfg.Reporter.FlushSeconds = clampInt(cfg.Reporter.FlushSeconds, 1, 3600, 5)
+	cfg.Reporter.MaxQueueSize = clampInt(cfg.Reporter.MaxQueueSize, 10, 1_000_000, 1000)
+	cfg.Reporter.BufferMaxMB = int64(clampInt(int(cfg.Reporter.BufferMaxMB), 1, 65536, 1024))
+
 	return &cfg, nil
+}
+
+// clampInt v'yi [min,max] aralığına sıkıştırır; v <= 0 ise def döner.
+func clampInt(v, min, max, def int) int {
+	if v <= 0 {
+		return def
+	}
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
 }
 
 func DefaultConfig() string {

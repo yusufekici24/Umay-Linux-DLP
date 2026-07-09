@@ -73,8 +73,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req loginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -280,7 +279,10 @@ func (h *AuthHandler) UploadKeytab(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		KeytabB64 string `json:"keytab_b64"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.KeytabB64 == "" {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.KeytabB64 == "" {
 		writeError(w, http.StatusBadRequest, "keytab_b64 gerekli")
 		return
 	}

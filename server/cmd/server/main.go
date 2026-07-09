@@ -489,10 +489,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("admin TLS yapılandırması kurulamadı")
 	}
+	// Global API hız sınırı: istemci IP'si başına tüm /api/ istekleri (yoldan
+	// bağımsız). Statik SPA varlıkları sayılmaz. Kimlik doğrulamadan önce toplam
+	// hacmi frenler — dağıtık kötüye kullanım/DoS'a karşı derinlemesine savunma.
+	apiLimiter := auth.APIRateLimiter(redisClient, 600, time.Minute, nil)
 	adminServer := &http.Server{
 		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AdminPort),
 		// 25MB: parmak izi referans dokümanı yüklemeleri (20MB) + form payı.
-		Handler:   auth.SecurityHeaders(false)(auth.MaxBodySize(25 << 20)(adminMux)),
+		Handler:   auth.SecurityHeaders(false)(apiLimiter(auth.MaxBodySize(25 << 20)(adminMux))),
 		TLSConfig: adminTLSCfg,
 		ErrorLog:  tlsErrLogger,
 	}

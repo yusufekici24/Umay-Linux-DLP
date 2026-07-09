@@ -24,6 +24,11 @@ import (
 
 const ExitCodeShutdown = 10
 
+// maxUpdateBinarySize indirilen güncelleme binary'si için üst sınır. Gerçek
+// ajan binary'si ~10MB; 256MB tavan diskin dolmasını (ele geçirilmiş sunucu
+// senaryosu) engellerken meşru sürümlere fazlasıyla alan bırakır.
+const maxUpdateBinarySize int64 = 256 << 20
+
 type CommandResult struct {
 	CommandID string
 	Command   string
@@ -324,12 +329,21 @@ func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature string) 
 
 	hasher := sha256.New()
 	mw := io.MultiWriter(out, hasher)
-	if _, err := io.Copy(mw, resp.Body); err != nil {
+	// İndirme boyutu tavanı: imza/SHA bütünlüğü korusa da, ele geçirilmiş bir
+	// sunucu SHA kontrolüne varılmadan diski doldurabilir. Ajan binary'si ~10MB;
+	// tavan fazlasıyla yüksek. Aşılırsa SHA uyuşmaz ve güncelleme reddedilir.
+	limited := io.LimitReader(resp.Body, maxUpdateBinarySize+1)
+	written, err := io.Copy(mw, limited)
+	if err != nil {
 		out.Close()
 		os.Remove(tmpFile)
 		return fmt.Errorf("yazma hatası: %w", err)
 	}
 	out.Close()
+	if written > maxUpdateBinarySize {
+		os.Remove(tmpFile)
+		return fmt.Errorf("güncelleme binary'si boyut sınırını aşıyor (%d bayt)", maxUpdateBinarySize)
+	}
 
 	got := hex.EncodeToString(hasher.Sum(nil))
 	if got != expectedSHA {

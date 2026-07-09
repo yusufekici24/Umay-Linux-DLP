@@ -49,8 +49,7 @@ func (h *RolloutHandler) List(w http.ResponseWriter, r *http.Request) {
 // Create yeni aşamalı güncelleme başlatır: canary alt kümesine hemen komut gönderir.
 func (h *RolloutHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req rolloutRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek gövdesi")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if msg := validateUpdateRequest(&req.commandRequest); msg != "" {

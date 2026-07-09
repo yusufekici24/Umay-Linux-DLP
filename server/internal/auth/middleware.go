@@ -115,6 +115,43 @@ func RateLimiter(redisClient *cache.Client, limit int, window time.Duration, tru
 	}
 }
 
+// APIRateLimiter tüm /api/ isteklerine istemci IP'si başına global bir üst
+// sınır uygular (yol fark etmeksizin tek kova). Path-bazlı RateLimiter tek bir
+// ucu korurken bu, kimlik doğrulamadan önce toplam istek hacmini sınırlayarak
+// dağıtık kötüye kullanımı (birçok farklı ucu hızla dövme) frenler. Statik
+// varlıklar (SPA, JS/CSS) sayılmaz — Redis yükü yalnızca API'ye biner.
+func APIRateLimiter(redisClient *cache.Client, limit int, window time.Duration, trustedProxies []string) func(http.Handler) http.Handler {
+	proxies := make(map[string]bool, len(trustedProxies))
+	for _, p := range trustedProxies {
+		proxies[p] = true
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/api/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := RealIP(r, proxies)
+			key := "apirate:" + ip
+
+			count, err := redisClient.Incr(r.Context(), key)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if count == 1 {
+				_ = redisClient.Expire(r.Context(), key, window)
+			}
+			if count > int64(limit) {
+				w.Header().Set("Retry-After", window.String())
+				http.Error(w, `{"code":429,"message":"çok fazla istek"}`, http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func GetClaims(ctx context.Context) *Claims {
 	claims, _ := ctx.Value(ClaimsKey).(*Claims)
 	return claims

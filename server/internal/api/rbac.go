@@ -150,8 +150,7 @@ func (h *RBACHandler) cleanScreens(in []string) json.RawMessage {
 func (h *RBACHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
 	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	req.Name = strings.ToLower(strings.TrimSpace(req.Name))
@@ -163,8 +162,17 @@ func (h *RBACHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "bu ad ayrılmış")
 		return
 	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
+		return
+	}
+	if overResourceCap(h.db, &models.AdminRole{}, maxRoles) {
+		writeError(w, http.StatusConflict, "yetki grubu sayısı üst sınıra ulaştı")
+		return
+	}
 	role := models.AdminRole{
-		Name: req.Name, Description: req.Description, Screens: h.cleanScreens(req.Screens), System: false,
+		Name: req.Name, Description: desc, Screens: h.cleanScreens(req.Screens), System: false,
 	}
 	if err := h.db.Create(&role).Error; err != nil {
 		writeError(w, http.StatusConflict, "grup oluşturulamadı (ad benzersiz olmalı)")
@@ -183,12 +191,16 @@ func (h *RBACHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
 		return
 	}
 	updates := map[string]any{
-		"description": req.Description,
+		"description": desc,
 		"screens":     h.cleanScreens(req.Screens),
 	}
 	h.db.Model(&role).Updates(updates)

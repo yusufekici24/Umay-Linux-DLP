@@ -58,8 +58,11 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	caller := auth.GetClaims(r.Context())
 
 	var body map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body) > 200 {
+		writeError(w, http.StatusBadRequest, "tek istekte çok fazla ayar")
 		return
 	}
 
@@ -69,6 +72,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	for key, value := range body {
 		if readonly[key] {
 			continue
+		}
+		// Anahtar/değer boyut sınırı: aşırı büyük değerlerle DB'yi şişirmeyi
+		// engelle. Yalnızca mevcut anahtarlar güncellenir (yeni satır eklenmez).
+		if len(key) > 128 || len(value) > 16384 {
+			writeError(w, http.StatusBadRequest, "ayar anahtarı veya değeri çok uzun: "+key)
+			return
 		}
 		// Hassas anahtarlar: maskeyi DB'ye yazma (mevcut sırrı koru), aksi halde
 		// düz metni AES-256-GCM ile şifreleyerek sakla.
