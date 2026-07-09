@@ -123,6 +123,7 @@ monitor:
     - "/home"
     - "/tmp"
     - "/media"
+    - "/run/media"
     - "/mnt"
   exclude_paths:
     - "/proc"

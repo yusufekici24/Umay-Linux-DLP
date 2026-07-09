@@ -65,8 +65,11 @@ type importUserRequest struct {
 
 func (h *LDAPHandler) ImportUser(w http.ResponseWriter, r *http.Request) {
 	var req importUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !isValidUsername(req.Username) {
+		writeError(w, http.StatusBadRequest, "geçersiz kullanıcı adı")
 		return
 	}
 	if !roleExists(h.db, req.Role) {
@@ -131,8 +134,11 @@ type syncGroupRequest struct {
 
 func (h *LDAPHandler) SyncGroups(w http.ResponseWriter, r *http.Request) {
 	var req syncGroupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Mappings) > 500 {
+		writeError(w, http.StatusBadRequest, "çok fazla eşleme (en fazla 500)")
 		return
 	}
 

@@ -16,7 +16,10 @@ func NewSearchHandler(client *search.Client) *SearchHandler {
 }
 
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
+	// Sorgu OpenSearch multi_match'e metin olarak gider (SQL/DSL enjeksiyonu
+	// değil); yine de kontrol karakterlerini ayıklayıp uzunluğu sınırlayarak
+	// aşırı büyük/bozuk sorguları ve kaynak tüketimini engelliyoruz.
+	q := sanitizeSearch(r.URL.Query().Get("q"), 256)
 	if q == "" {
 		writeError(w, http.StatusBadRequest, "arama sorgusu gerekli")
 		return

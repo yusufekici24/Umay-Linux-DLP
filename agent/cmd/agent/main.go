@@ -63,6 +63,12 @@ func (r *monitorRegistry) snapshot() map[string]string {
 
 var agentVersion = version.String()
 
+// maxServerMessageBytes sunucudan alınan tek bir mesajın/yanıtın (WS politika
+// stream'i ve policies/active yanıtı) üst sınırıdır. Ele geçirilmiş/sahte bir
+// sunucunun sınırsız veriyle ajan belleğini tüketmesini engeller; politika +
+// gömülü parmak izleri için fazlasıyla geniştir.
+const maxServerMessageBytes = 16 << 20 // 16 MiB
+
 func main() {
 	os.Exit(realMain())
 }
@@ -244,6 +250,27 @@ func realMain() int {
 	return exitCode
 }
 
+// mergePaths base listesine extra yollarını (zaten yoksa) ekler; sıra korunur.
+func mergePaths(base, extra []string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, p := range base {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, p := range extra {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
 func startMonitors(
 	cfg *agentconfig.Config,
 	eng *policy.Engine,
@@ -255,8 +282,13 @@ func startMonitors(
 	reg *monitorRegistry,
 ) {
 	if features.FileMonitoring() {
+		// Çıkarılabilir ortam (USB/harici disk) mount köklerini her zaman izle;
+		// yapılandırma bunları atlasa bile USB veri sızıntısı izlemesi çalışır.
+		// FileMonitor bu kökleri periyodik yeniden tarar, dolayısıyla ajan
+		// başladığında henüz bağlı olmayan cihazlar da sonradan yakalanır.
+		watchPaths := mergePaths(cfg.Monitor.WatchPaths, monitor.MediaMountRoots)
 		fm, err := monitor.NewFileMonitor(
-			cfg.Monitor.WatchPaths,
+			watchPaths,
 			cfg.Monitor.ExcludePaths,
 			cfg.Monitor.MaxFileSizeMB,
 			eng, rep,
@@ -379,6 +411,10 @@ func connectPolicyStream(
 		}
 
 		backoff.Reset()
+		// WS mesaj boyutu tavanı: ele geçirilmiş/sahte bir sunucunun devasa bir
+		// mesajla ajanı bellek tüketimine sürüklemesini engeller. Sınırı aşan
+		// mesaj bağlantıyı düşürür (yeniden bağlanılır).
+		conn.SetReadLimit(maxServerMessageBytes)
 		log.Info().Msg("politika stream bağlantısı kuruldu")
 		readPolicyStream(conn, client, cfg.Server.URL, agentID, eng, features, fpDB, cmdHandler)
 		conn.Close()
@@ -506,7 +542,10 @@ func fetchPolicy(client *http.Client, serverURL, agentID string, eng *policy.Eng
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	// Yanıt gövdesini sınırla: ele geçirilmiş bir sunucunun sınırsız veriyle
+	// ajan belleğini tüketmesini engeller (politika + gömülü parmak izleri için
+	// fazlasıyla geniş tavan).
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxServerMessageBytes))
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("sunucu %d döndürdü: %.300s", resp.StatusCode, string(body))

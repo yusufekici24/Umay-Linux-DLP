@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -47,11 +46,24 @@ func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
 	var req groupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		writeError(w, http.StatusBadRequest, "grup adı gerekli")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	group := models.AgentGroup{Name: req.Name, Description: req.Description}
+	name, ok := validName(req.Name, 128)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "grup adı gerekli (en fazla 128 karakter)")
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
+		return
+	}
+	if overResourceCap(h.db, &models.AgentGroup{}, maxGroups) {
+		writeError(w, http.StatusConflict, "grup sayısı üst sınıra ulaştı; kullanılmayan grupları silin")
+		return
+	}
+	group := models.AgentGroup{Name: name, Description: desc}
 	if err := h.db.Create(&group).Error; err != nil {
 		writeError(w, http.StatusConflict, "grup oluşturulamadı (ad benzersiz olmalı)")
 		return
@@ -74,13 +86,22 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req groupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		writeError(w, http.StatusBadRequest, "grup adı gerekli")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	h.db.Model(&group).Updates(map[string]any{"name": req.Name, "description": req.Description})
+	name, ok := validName(req.Name, 128)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "grup adı gerekli (en fazla 128 karakter)")
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 512)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 512 karakter)")
+		return
+	}
+	h.db.Model(&group).Updates(map[string]any{"name": name, "description": desc})
 	writeAudit(h.db, "admin", claims.ActorID, "group.update", "agent_group",
-		r.PathValue("id"), extractIP(r), "grup güncellendi: "+req.Name)
+		r.PathValue("id"), extractIP(r), "grup güncellendi: "+name)
 	writeJSON(w, http.StatusOK, group)
 }
 
@@ -109,8 +130,15 @@ func (h *GroupHandler) BulkAssign(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AgentIDs []string `json:"agent_ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.AgentIDs) == 0 {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.AgentIDs) == 0 {
 		writeError(w, http.StatusBadRequest, "en az bir ajan gerekli")
+		return
+	}
+	if len(req.AgentIDs) > 10000 {
+		writeError(w, http.StatusBadRequest, "çok fazla ajan (en fazla 10000)")
 		return
 	}
 
@@ -153,8 +181,7 @@ func (h *GroupHandler) AssignAgent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		GroupID *uint `json:"group_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 

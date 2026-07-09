@@ -5,7 +5,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -45,18 +44,32 @@ func (h *EnrollmentHandler) CreateToken(w http.ResponseWriter, r *http.Request) 
 		MaxUses     int    `json:"max_uses"`
 		ExpiresInH  int    `json:"expires_in_hours"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	desc, ok := validOptionalText(req.Description, 256)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "açıklama çok uzun (en fazla 256 karakter)")
+		return
+	}
+	if overResourceCap(h.db, &models.EnrollmentToken{}, maxEnrollTokens) {
+		writeError(w, http.StatusConflict, "enrollment token sayısı üst sınıra ulaştı; eskilerini silin")
 		return
 	}
 
 	maxUses := req.MaxUses
-	if maxUses == 0 {
+	if maxUses <= 0 {
 		maxUses = 1
+	}
+	if maxUses > 10000 {
+		maxUses = 10000
 	}
 	expiresInH := req.ExpiresInH
 	if expiresInH <= 0 {
 		expiresInH = 24
+	}
+	if expiresInH > 8760 { // en fazla 1 yıl
+		expiresInH = 8760
 	}
 
 	rawToken := make([]byte, 32)
@@ -69,7 +82,7 @@ func (h *EnrollmentHandler) CreateToken(w http.ResponseWriter, r *http.Request) 
 
 	t := models.EnrollmentToken{
 		Token:       tokenStr,
-		Description: req.Description,
+		Description: desc,
 		MaxUses:     maxUses,
 		ExpiresAt:   time.Now().UTC().Add(time.Duration(expiresInH) * time.Hour),
 		CreatedBy:   caller.ActorID,
@@ -118,8 +131,7 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		CSR      string `json:"csr"`
 		Hostname string `json:"hostname"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if req.Token == "" || req.CSR == "" {

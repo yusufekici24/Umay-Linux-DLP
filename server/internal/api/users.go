@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/linuxdlp/server/internal/auth"
@@ -57,8 +56,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req createUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -80,6 +78,11 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.isValidRole(req.Role) {
 		req.Role = "viewer"
+	}
+
+	if overResourceCap(h.db, &models.AdminUser{}, maxUsers) {
+		writeError(w, http.StatusConflict, "kullanıcı sayısı üst sınıra ulaştı")
+		return
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -127,8 +130,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req updateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "geçersiz istek")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if req.Email != "" && !isValidEmail(req.Email) {

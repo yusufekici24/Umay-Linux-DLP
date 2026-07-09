@@ -254,6 +254,15 @@ func main() {
 	requireAdmin := auth.RequireRole("admin")
 	loginRateLimiter := auth.LoginRateLimiter(redisClient, nil)
 
+	// Yazma ve arama uçlarına kimlik-doğrulamalı istemci başına hız sınırı.
+	// Girdi doğrulaması tek başına, geçerli bir oturumla çöp kayıtların (grup/
+	// politika/alarm) toplu üretilmesini engellemez; bu sınır sızma testlerinde
+	// gözlemlenen "ekranların anlamsız verilerle dolması" senaryosunu kapatır.
+	// trustedProxies=nil → istemci IP'si RemoteAddr'dan alınır (XFF taklidi
+	// dikkate alınmaz).
+	writeLimiter := auth.RateLimiter(redisClient, 60, time.Minute, nil)
+	searchLimiter := auth.RateLimiter(redisClient, 30, time.Minute, nil)
+
 	agentAuth := auth.AgentAuth(func(serial string) (string, error) {
 		var agent models.Agent
 		if err := gormDB.Select("id").Where("cert_serial = ?", serial).First(&agent).Error; err != nil {
@@ -321,8 +330,8 @@ func main() {
 	adminMux.Handle("GET /api/v1/crl.pem", jwtMiddleware(http.HandlerFunc(revocationHandler.ServeCRL)))
 
 	adminMux.Handle("GET /api/v1/groups", jwtMiddleware(http.HandlerFunc(groupHandler.List)))
-	adminMux.Handle("POST /api/v1/groups", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.Create))))
-	adminMux.Handle("PUT /api/v1/groups/{id}", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.Update))))
+	adminMux.Handle("POST /api/v1/groups", jwtMiddleware(requireAdmin(writeLimiter(http.HandlerFunc(groupHandler.Create)))))
+	adminMux.Handle("PUT /api/v1/groups/{id}", jwtMiddleware(requireAdmin(writeLimiter(http.HandlerFunc(groupHandler.Update)))))
 	adminMux.Handle("DELETE /api/v1/groups/{id}", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.Delete))))
 
 	adminMux.Handle("POST /api/v1/groups/{id}/agents", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.BulkAssign))))
@@ -360,15 +369,15 @@ func main() {
 	adminMux.Handle("DELETE /api/v1/fingerprints/{id}", jwtMiddleware(requireAdmin(http.HandlerFunc(fingerprintHandler.Delete))))
 
 	adminMux.Handle("GET /api/v1/policies", jwtMiddleware(http.HandlerFunc(policyHandler.List)))
-	adminMux.Handle("POST /api/v1/policies", jwtMiddleware(requireAdmin(http.HandlerFunc(policyHandler.Create))))
-	adminMux.Handle("PUT /api/v1/policies/{id}", jwtMiddleware(requireAdmin(http.HandlerFunc(policyHandler.Update))))
+	adminMux.Handle("POST /api/v1/policies", jwtMiddleware(requireAdmin(writeLimiter(http.HandlerFunc(policyHandler.Create)))))
+	adminMux.Handle("PUT /api/v1/policies/{id}", jwtMiddleware(requireAdmin(writeLimiter(http.HandlerFunc(policyHandler.Update)))))
 	adminMux.Handle("DELETE /api/v1/policies/{id}", jwtMiddleware(requireAdmin(http.HandlerFunc(policyHandler.Delete))))
 
 	adminMux.Handle("GET /api/v1/alerts", jwtMiddleware(http.HandlerFunc(alertHandler.List)))
 	adminMux.Handle("POST /api/v1/alerts/{id}/acknowledge", jwtMiddleware(http.HandlerFunc(alertHandler.Acknowledge)))
 	adminMux.Handle("PATCH /api/v1/alerts/{id}/triage", jwtMiddleware(http.HandlerFunc(alertHandler.UpdateTriage)))
 	adminMux.Handle("GET /api/v1/alerts/{id}/comments", jwtMiddleware(http.HandlerFunc(alertHandler.ListComments)))
-	adminMux.Handle("POST /api/v1/alerts/{id}/comments", jwtMiddleware(http.HandlerFunc(alertHandler.AddComment)))
+	adminMux.Handle("POST /api/v1/alerts/{id}/comments", jwtMiddleware(writeLimiter(http.HandlerFunc(alertHandler.AddComment))))
 	adminMux.Handle("POST /api/v1/alerts/{id}/email", jwtMiddleware(http.HandlerFunc(alertHandler.SendEmail)))
 
 	adminMux.Handle("POST /api/v1/notify/test-email", jwtMiddleware(requireAdmin(http.HandlerFunc(alertHandler.TestEmail))))
@@ -437,7 +446,7 @@ func main() {
 
 	if searchClient != nil {
 		searchHandler := api.NewSearchHandler(searchClient)
-		adminMux.Handle("GET /api/v1/search", jwtMiddleware(requireAdmin(http.HandlerFunc(searchHandler.Search))))
+		adminMux.Handle("GET /api/v1/search", jwtMiddleware(requireAdmin(searchLimiter(http.HandlerFunc(searchHandler.Search)))))
 	}
 
 	webDir := os.Getenv("WEB_DIR")
@@ -480,10 +489,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("admin TLS yapılandırması kurulamadı")
 	}
+	// Global API hız sınırı: istemci IP'si başına tüm /api/ istekleri (yoldan
+	// bağımsız). Statik SPA varlıkları sayılmaz. Kimlik doğrulamadan önce toplam
+	// hacmi frenler — dağıtık kötüye kullanım/DoS'a karşı derinlemesine savunma.
+	apiLimiter := auth.APIRateLimiter(redisClient, 600, time.Minute, nil)
 	adminServer := &http.Server{
 		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AdminPort),
 		// 25MB: parmak izi referans dokümanı yüklemeleri (20MB) + form payı.
-		Handler:   auth.SecurityHeaders(false)(auth.MaxBodySize(25 << 20)(adminMux)),
+		Handler:   auth.SecurityHeaders(false)(apiLimiter(auth.MaxBodySize(25 << 20)(adminMux))),
 		TLSConfig: adminTLSCfg,
 		ErrorLog:  tlsErrLogger,
 	}

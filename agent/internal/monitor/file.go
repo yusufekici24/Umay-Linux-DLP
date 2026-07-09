@@ -27,12 +27,23 @@ type FileMonitor struct {
 	reporter     *reporter.Reporter
 	fpDB         *FingerprintDB
 	fd           int
-	wds          map[int]string
 	stopCh       chan struct{}
+
+	// watchMu, wds ve watched'ı korur: readLoop (IN_CREATE ile yeni dizin ekler,
+	// IN_IGNORED ile siler) ile rescanLoop eşzamanlı çalışır.
+	watchMu sync.Mutex
+	wds     map[int]string // watch descriptor -> dizin yolu
+	watched map[string]int // dizin yolu -> watch descriptor (mükerrer izlemeyi önler)
 
 	recentMu   sync.Mutex
 	recentSeen map[string]time.Time
 }
+
+// MediaMountRoots çıkarılabilir ortamların (USB, harici disk) tipik olarak
+// bağlandığı köklerdir. DLP'nin veri sızıntısı izlemesinin çekirdeği bu yollar
+// olduğundan yapılandırma bunları atlasa bile her zaman izlemeye eklenir ve
+// isExcluded bunları geniş varsayılan hariç tutmalardan (/run gibi) muaf tutar.
+var MediaMountRoots = []string{"/media", "/run/media", "/mnt"}
 
 // WithFingerprints doküman parmak izi eşlemesini etkinleştirir; içerik
 // taramasında korunan dokümanların birebir/kısmi kopyaları tespit edilir.
@@ -87,6 +98,13 @@ var defaultExcludeExtensions = map[string]bool{
 
 const debounceWindow = 30 * time.Second
 
+// rescanInterval izlenen köklerin periyodik olarak yeniden taranma sıklığıdır.
+// Başlangıçta var olmayan yollar (örn. USB takılınca oluşan /run/media/<user>)
+// ve izlenen ağaç altında sonradan oluşan dizinler bu tur sayesinde yakalanır;
+// böylece "yol yoksa çalışmıyor" durumu ortadan kalkar — yol yoksa atlanır,
+// ortaya çıktığında bir sonraki turda otomatik izlemeye alınır.
+const rescanInterval = 60 * time.Second
+
 func NewFileMonitor(watchPaths, excludePaths []string, maxSizeMB int,
 	eng *policy.Engine, rep *reporter.Reporter) (*FileMonitor, error) {
 
@@ -103,16 +121,17 @@ func NewFileMonitor(watchPaths, excludePaths []string, maxSizeMB int,
 		reporter:     rep,
 		fd:           fd,
 		wds:          make(map[int]string),
+		watched:      make(map[string]int),
 		stopCh:       make(chan struct{}),
 		recentSeen:   make(map[string]time.Time),
 	}
 
 	go m.gcRecentLoop()
 
+	// Var olmayan yol hata değildir: atlanır ve rescanLoop tarafından ortaya
+	// çıktığında izlemeye alınır.
 	for _, path := range watchPaths {
-		if err := m.addWatch(path); err != nil {
-			log.Warn().Err(err).Str("path", path).Msg("inotify izleme eklenemedi")
-		}
+		m.addWatch(path)
 	}
 
 	return m, nil
@@ -120,7 +139,30 @@ func NewFileMonitor(watchPaths, excludePaths []string, maxSizeMB int,
 
 func (m *FileMonitor) Start() {
 	go m.readLoop()
+	go m.rescanLoop()
 	log.Info().Strs("paths", m.watchPaths).Msg("dosya izleme başlatıldı")
+}
+
+// rescanLoop yapılandırılan izleme köklerini periyodik olarak yeniden tarar.
+// Yeni ortaya çıkan mount noktalarını ve dizinleri izlemeye ekler; var olmayan
+// kökleri sessizce atlar (bir sonraki turda tekrar dener).
+func (m *FileMonitor) rescanLoop() {
+	ticker := time.NewTicker(rescanInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+			for _, path := range m.watchPaths {
+				if _, err := os.Stat(path); err != nil {
+					// Yol henüz yok (örn. USB takılı değil) — atla, sonra dene.
+					continue
+				}
+				m.addWatch(path)
+			}
+		}
+	}
 }
 
 func (m *FileMonitor) Stop() {
@@ -128,9 +170,12 @@ func (m *FileMonitor) Stop() {
 	unix.Close(m.fd)
 }
 
-func (m *FileMonitor) addWatch(path string) error {
-
-	return filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+// addWatch verilen kökün altındaki tüm dizinleri (hariç tutulanlar hariç)
+// inotify ile izlemeye alır. Zaten izlenen dizinleri atlar; bu sayede rescan
+// turlarında tekrar tekrar çağrılması ucuzdur ve idempotenttir. Var olmayan
+// kök sessizce atlanır (WalkDir kök hatasını yutar).
+func (m *FileMonitor) addWatch(path string) {
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -141,6 +186,13 @@ func (m *FileMonitor) addWatch(path string) error {
 			return filepath.SkipDir
 		}
 
+		m.watchMu.Lock()
+		_, already := m.watched[p]
+		m.watchMu.Unlock()
+		if already {
+			return nil
+		}
+
 		mask := uint32(unix.IN_CREATE | unix.IN_CLOSE_WRITE |
 			unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_DELETE)
 
@@ -148,9 +200,32 @@ func (m *FileMonitor) addWatch(path string) error {
 		if err != nil {
 			return nil
 		}
+		m.watchMu.Lock()
 		m.wds[wd] = p
+		m.watched[p] = wd
+		m.watchMu.Unlock()
 		return nil
 	})
+}
+
+// removeWatch bir watch descriptor'a ait kaydı temizler. inotify izlenen dizin
+// silindiğinde IN_IGNORED gönderir; bu kayıtları temizlemek haritaların
+// sınırsız büyümesini önler ve dizin yeniden oluşursa tekrar izlenmesine olanak
+// tanır.
+func (m *FileMonitor) removeWatch(wd int) {
+	m.watchMu.Lock()
+	defer m.watchMu.Unlock()
+	if p, ok := m.wds[wd]; ok {
+		delete(m.watched, p)
+		delete(m.wds, wd)
+	}
+}
+
+func (m *FileMonitor) pathForWD(wd int) (string, bool) {
+	m.watchMu.Lock()
+	defer m.watchMu.Unlock()
+	p, ok := m.wds[wd]
+	return p, ok
 }
 
 func (m *FileMonitor) readLoop() {
@@ -188,7 +263,13 @@ func (m *FileMonitor) readLoop() {
 			}
 			offset += unix.SizeofInotifyEvent + int(nameLen)
 
-			dirPath, ok := m.wds[int(wd)]
+			// İzleme kaldırıldığında (dizin silindi/taşındı) kaydı temizle.
+			if mask&unix.IN_IGNORED != 0 {
+				m.removeWatch(int(wd))
+				continue
+			}
+
+			dirPath, ok := m.pathForWD(int(wd))
 			if !ok {
 				continue
 			}
@@ -202,6 +283,13 @@ func (m *FileMonitor) readLoop() {
 func (m *FileMonitor) handleEvent(mask uint32, path string) {
 	if m.isExcluded(path) || m.engine.IsExcluded(path, "") {
 		return
+	}
+
+	// Yeni bir dizin oluştu/taşındıysa onu (ve alt ağacını) izlemeye ekle.
+	// inotify özyinelemeli değildir; bu olmadan yeni alt dizinlerdeki dosyalar
+	// ve sonradan bağlanan mount noktaları izlenmez.
+	if mask&unix.IN_ISDIR != 0 && mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
+		m.addWatch(path)
 	}
 
 	eventType := apitypes.EventFileAccess
@@ -607,21 +695,8 @@ func extractByMagic(path string) string {
 
 func (m *FileMonitor) isExcluded(path string) bool {
 
-	for _, exc := range m.excludePaths {
-		if exc == "" {
-			continue
-		}
-		if strings.HasPrefix(path, exc) {
-			return true
-		}
-	}
-
-	for _, sub := range defaultExcludeSubstrings {
-		if strings.Contains(path, sub) {
-			return true
-		}
-	}
-
+	// Geçici/kilit dosyaları ve gürültü uzantıları çıkarılabilir ortamda da
+	// gürültüdür — her yerde atlanır (medya muafiyetinden önce değerlendirilir).
 	ext := strings.ToLower(filepath.Ext(path))
 	if defaultExcludeExtensions[ext] {
 		return true
@@ -638,6 +713,39 @@ func (m *FileMonitor) isExcluded(path string) bool {
 		return true
 	}
 
+	// Çıkarılabilir ortam (USB/harici disk) mount köklerini geniş varsayılan
+	// hariç tutmalardan muaf tut. /run/media aksi halde hem "/run" hem "/run/"
+	// kuralına takılır; oysa USB izleme DLP'nin çekirdek işlevidir.
+	if isMediaPath(path) {
+		return false
+	}
+
+	for _, exc := range m.excludePaths {
+		if exc == "" {
+			continue
+		}
+		if strings.HasPrefix(path, exc) {
+			return true
+		}
+	}
+
+	for _, sub := range defaultExcludeSubstrings {
+		if strings.Contains(path, sub) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isMediaPath yolun bir çıkarılabilir ortam mount kökü ya da altında olup
+// olmadığını söyler.
+func isMediaPath(path string) bool {
+	for _, root := range MediaMountRoots {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
 	return false
 }
 
