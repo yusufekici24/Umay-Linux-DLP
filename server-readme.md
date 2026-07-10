@@ -1,10 +1,10 @@
-# LinuxDLP Sunucu (dlp-server)
+# LinuxDLP Sunucu (dlp-server) — 1.1.0
 
 Merkezi yönetim sunucusu: ajanların kaydını, politikaları, olay/alarm işlemeyi,
-raporlamayı, kimlik doğrulamayı ve web yönetim panelini sağlar. Go ile yazılmıştır,
-`dlp-server_*.deb` paketi ve `systemd` ile yönetilir.
+raporlamayı, kimlik doğrulamayı, lisanslamayı ve web yönetim panelini sağlar.
+Go ile yazılmıştır, `dlp-server_*.deb` paketi ve `systemd` ile yönetilir.
 
-> Ürün geneli için **[readme.md](readme.md)**, ajan için **[agent-readme.md](agent-readme.md)**.
+> Ürün geneli için **[README.md](README.md)**, ajan için **[agent-readme.md](agent-readme.md)**.
 
 ---
 
@@ -28,12 +28,20 @@ Admin ─JWT───> :9443  adminMux   (auth, agents, policies, alerts, report
    PostgreSQL          Redis            OpenSearch (ops.)
    (GORM)         (kuyruk + cache)      (arama)
                          │
-                 Worker havuzu (BRPOP) → olay işleme, alarm, notifier
+                 Worker havuzu (BLMOVE) → olay işleme, alarm, notifier, SSE yayını
 ```
 
 **Olay akışı:** Ajan olayı `POST /api/v1/events` ile gönderir → Redis kuyruğuna
-alınır → worker havuzu (CPU×2, max 8) kuyruktan çeker → PostgreSQL'e yazar, kritikse
-alarm üretir ve **Notifier** ile e-posta/webhook/syslog tetikler, OpenSearch'e indeksler.
+alınır → worker havuzu (CPU×2, max 8) **BLMOVE ile güvenilir** çeker (işlenen olay
+`processing` listesinde tutulur; çökme sonrası açılışta sahipsiz olaylar geri alınır) →
+PostgreSQL'e yazar, kritikse alarm üretir ve **Notifier** ile e-posta/webhook/syslog
+tetikler, OpenSearch'e indeksler, SSE ile panele canlı yayınlar. İşlenemeyen olaylar
+**dead-letter** kuyruğuna düşer; panelden görülür ve yeniden kuyruğa alınabilir.
+
+**Arka plan işleri:** Saklama süresi süpürücüsü (12 saatte bir; süresi dolan
+olay/alarmları siler, `audit_log`'a yazar), canary rollout gözetimi (soak süresi sonunda
+otomatik terfi; canary sağlıksızsa durdurma), zamanlı e-posta raporları. `SIGTERM`'de
+**graceful shutdown** (uçuştaki isteklere 10 sn süre).
 
 ---
 
@@ -43,9 +51,10 @@ alarm üretir ve **Notifier** ile e-posta/webhook/syslog tetikler, OpenSearch'e 
 |--------|-------|
 | Dil | Go (net/http, Go 1.22 `ServeMux` desenli router) |
 | ORM | GORM + PostgreSQL sürücüsü |
-| Önbellek/Kuyruk | go-redis |
+| Önbellek/Kuyruk | go-redis (BLMOVE güvenilir kuyruk + dead-letter) |
 | Kimlik | golang-jwt/v5 (RS256), go-ldap, jcmturner/gokrb5 (SPNEGO) |
 | WebSocket | gorilla/websocket (politika push + ajan komut kanalı) |
+| Lisans | Ed25519 imzalı `.lic` (gömülü doğrulama anahtarı) |
 | Arama | OpenSearch Go istemcisi (opsiyonel) |
 | Web Paneli | React + Vite + Tailwind (derlenip `server/web/dist`'ten servis edilir) |
 
@@ -71,7 +80,15 @@ sudo systemctl enable --now dlp-server
 sudo journalctl -u dlp-server -f      # ilk açılışta admin parolası buraya yazılır
 ```
 
-### 3.3 Yapılandırma
+### 3.3 Lisans
+
+Panel → **Ayarlar → Lisans** ekranından Ed25519 imzalı `.lic` dosyası yüklenir
+(`LICENSE_FILE` env, varsayılan `/var/lib/dlp-server/license.lic`). Lisanssız **demo
+modda en fazla 3 ajan** kaydedilebilir. Süresi dolan lisansta mevcut ajanlar çalışmaya
+devam eder, yeni enrollment reddedilir. Lisans üretimi: `make license-issue
+CUSTOMER=.. EXPIRES=YYYY-AA-GG MAX_AGENTS=..` (bkz. `server/tools/licensegen`).
+
+### 3.4 Yapılandırma
 
 Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `EnvironmentFile`) ile:
 
@@ -84,10 +101,13 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | `TLS_CA_CERT_PATH` `TLS_CA_KEY_PATH` `TLS_SERVER_CERT_PATH` `TLS_SERVER_KEY_PATH` | Sertifikalar |
 | `OPENSEARCH_URL` `OPENSEARCH_USERNAME` `OPENSEARCH_PASSWORD` `OPENSEARCH_INDEX` | Arama (ops.) |
 | `WORKER_COUNT` | Worker sayısı (vars. CPU×2, max 8) |
+| `LICENSE_FILE` | Lisans dosyası yolu (vars. `/var/lib/dlp-server/license.lic`) |
+| `METRICS_TOKEN` | Prometheus `/metrics` erişim token'ı (boşsa uç kapalı) |
 | `WEB_DIR` | Statik panel dizini (vars. `/usr/share/dlp-server/web/dist`) |
 
-> SMTP, webhook, LDAP, Kerberos ve maskeleme gibi çalışma-zamanı ayarları **web panelinden**
-> (veritabanında `app_settings`) yönetilir; bunlar için yeniden başlatma gerekmez.
+> SMTP, webhook, LDAP, Kerberos, maskeleme, saklama süreleri ve zamanlı raporlar gibi
+> çalışma-zamanı ayarları **web panelinden** (veritabanında `app_settings`) yönetilir;
+> bunlar için yeniden başlatma gerekmez.
 
 ---
 
@@ -98,10 +118,10 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | Metot | Yol | Açıklama |
 |-------|-----|----------|
 | POST | `/api/v1/agents/register` | İlk kayıt (mTLS sertifika serisi → ajan kimliği) |
-| POST | `/api/v1/agents/heartbeat` | Canlılık + sağlık verisi |
+| POST | `/api/v1/agents/heartbeat` | Canlılık + sağlık verisi + audit hash çıpası |
 | POST | `/api/v1/events` | Toplu olay gönderimi (≤100) |
-| GET | `/api/v1/policies/active` | Ajana uygulanacak birleşik politika (global+grup+ajan) |
-| GET (WS) | `/api/v1/policies/stream` | Politika güncelleme + uzaktan komut kanalı |
+| GET | `/api/v1/policies/active` | Ajana uygulanacak birleşik politika + özellik bayrakları + parmak izleri |
+| GET (WS) | `/api/v1/policies/stream` | Politika/bayrak/parmak izi güncelleme + uzaktan komut kanalı |
 
 ### 4.2 Admin API — `:9443`, JWT zorunlu (RBAC notlu)
 
@@ -111,20 +131,33 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | GET | `/api/v1/auth/pubkey` | herkes (login şifreleme anahtarı) |
 | GET | `/api/v1/auth/kerberos` | herkes (SPNEGO ile doğrulanır) |
 | GET/POST | `/api/v1/auth/kerberos/status` · `/keytab` | **admin** |
-| GET | `/api/v1/agents` · `/agents/{id}` · `/agents/{id}/health` | tüm roller |
-| POST | `/api/v1/agents/{id}/restart\|reload\|shutdown\|update` · `/restart-all` | **admin** |
+| GET/POST | `/api/v1/license` | durum: tüm roller, yükleme: **admin** |
+| GET | `/api/v1/agents` · `/agents/{id}` · `/agents/{id}/health` · `/agents/revoked` | tüm roller |
+| DELETE | `/api/v1/agents/{id}` | **admin** |
+| POST | `/api/v1/agents/{id}/restart\|reload\|shutdown\|update\|report-health` · `/restart-all` | **admin** |
+| POST | `/api/v1/agents/{id}/revoke\|unrevoke` · GET `/crl.pem` | **admin** / CRL: tüm roller |
+| GET/POST | `/api/v1/agents/{id}/quarantine` · `/quarantine/restore\|delete` | **admin** |
 | PATCH | `/api/v1/agents/{id}/group` | **admin** |
 | GET/POST/PUT/DELETE | `/api/v1/groups...` · `/groups/{id}/agents\|restart\|update` | liste: tüm roller, yazma: **admin** |
-| GET | `/api/v1/events` | tüm roller |
+| GET/POST | `/api/v1/rollouts` · `/rollouts/{id}/promote\|abort` | liste: tüm roller, yazma: **admin** |
+| GET | `/api/v1/events` (sayfalama + `X-Total-Count`) | tüm roller |
+| GET (SSE) | `/api/v1/events/stream` | tüm roller (canlı olay akışı) |
+| GET/POST | `/api/v1/events/dead-letter` · `/dead-letter/requeue` | durum: tüm roller, requeue: **admin** |
+| GET/POST/DELETE | `/api/v1/fingerprints...` | liste: tüm roller, yazma: **admin** |
 | GET/POST/PUT/DELETE | `/api/v1/policies...` | liste: tüm roller, yazma: **admin** |
-| GET | `/api/v1/alerts` · POST `/alerts/{id}/acknowledge\|email` | tüm roller |
+| GET/POST/PATCH | `/api/v1/alerts` · `/alerts/{id}/acknowledge\|email\|triage\|comments` | tüm roller |
 | POST | `/api/v1/notify/test-email` · `/test-webhook` | **admin** |
 | GET/POST/PATCH/DELETE | `/api/v1/users...` | **admin** |
-| GET/PATCH | `/api/v1/settings` | **admin** |
-| GET | `/api/v1/reports/...` (dashboard, by-rule, by-group, sensitive-types, compliance) | tüm roller / compliance **admin** |
+| GET/POST/PUT/DELETE | `/api/v1/rbac/roles...` · GET `/api/v1/me` | roller: **admin**, `/me`: tüm roller |
+| GET/PATCH | `/api/v1/settings` · `/settings/{key}` | **admin** |
+| POST/GET | `/api/v1/ldap/test\|users\|import\|sync` | **admin** |
+| GET | `/api/v1/reports/...` (dashboard, summary, by-rule, by-group, sensitive-types, user-risk, agent-detail, rule-detail, activity, export) | tüm roller / compliance **admin** |
 | GET | `/api/v1/search` | **admin** (tam veri görünürlüğü) |
 | GET | `/api/v1/audit` | tüm roller |
 | POST/GET/DELETE | `/api/v1/enrollment/tokens...` | **admin** |
+| GET/POST | `/api/v1/agent/download` · `/package/info` · `/token/regenerate` | **admin** |
+| GET | `/api/v1/version` · `/health` · `/api/v1/health/detailed` | sürüm/health: herkes, detaylı: JWT |
+| GET | `/metrics` | statik token (`METRICS_TOKEN`) — Prometheus |
 
 ---
 
@@ -138,8 +171,10 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
   görünmez. Bu TLS'in yerine değil, üstüne ek katmandır. Düz gönderim geriye dönük desteklenir.
 - **Kerberos/SPNEGO:** Keytab web panelinden (base64, şifreli saklanır) yüklenir, sıcak
   devreye girer; kapalıyken yerel/LDAP girişini etkilemez. Realm/SPN panelden ayarlanır.
-- **RBAC:** `admin` (tam yetki), `analyst` (izleme + raporlama), `viewer` (salt okuma).
-  Arama, kullanıcı/ayar/politika yönetimi ve uzaktan ajan komutları yalnızca **admin**.
+- **LDAP/AD:** Bağlantı testi, kullanıcı arama/içe aktarma ve grup senkronu panelden.
+- **RBAC:** `admin` (tam yetki), `analyst` (izleme + raporlama), `viewer` (salt okuma)
+  + panelden tanımlanabilen **özel roller** (`/api/v1/rbac/roles`). Arama,
+  kullanıcı/ayar/politika yönetimi ve uzaktan ajan komutları yalnızca **admin**.
 
 ---
 
@@ -148,11 +183,18 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 - **Kapsam önceliği:** Ajan-özgü > Grup > Global. Bir ajan; global + ait olduğu grubun +
   kendine özgü politikalarının **birleşimini** alır (`/policies/active`).
 - **Kural alanları:** tip (event türü), regex desen (RE2), aksiyon, açıklama, kategori, etiket.
-- **Aksiyonlar:** `log` (kaydet) · `alert` (alarm) · `block` (engelle/karantina) · `notify` (kullanıcı bildirimi).
+- **Aksiyonlar:** `log` (kaydet) · `alert` (alarm) · `block` (engelle/karantina) ·
+  `notify` (kullanıcı bildirimi) · `justify` (kullanıcıdan gerekçe iste).
 - **Hazır set:** İlk kurulumda **21 kurallı KVKK & güvenlik politika seti** otomatik yüklenir
   (TCKN, kredi kartı, IBAN, SSH/PEM anahtar, sağlık verisi, bordro, kaynak kod sızıntısı vb.).
-  Operatörün politikası varsa ezilmez.
-- **Push:** Politika değişince bağlı ajanlara WebSocket ile "yenile" sinyali gider.
+  Operatörün politikası varsa ezilmez. Panelde ek **şablonlar** (KVKK, PCI, kaynak kodu,
+  gizli belge, sızıntı) hazır gelir.
+- **Doküman parmak izi:** Panele yüklenen belgelerden (docx/pdf/rtf/xlsx) bulanık parmak
+  izi çıkarılır ve ajanlara dağıtılır; tam ve kısmi kopyalar istemcide tespit edilir.
+- **Özellik bayrakları:** USB izleme, komut denetimi gibi modüller panelden aç/kapa;
+  değişiklik WS ile anında tüm ajanlara yayılır ve ajanda kalıcı saklanır.
+- **Push:** Politika/bayrak/parmak izi değişince bağlı ajanlara WebSocket ile "yenile"
+  sinyali gider.
 
 ---
 
@@ -164,49 +206,75 @@ DB ayarlarından **canlı** okunur (yeniden başlatma gerekmez):
   (kullanıcı/şifre). Kritik alarmda otomatik gönderilir. **Konu + gövde şablonu** yalnızca
   admin tarafından düzenlenir; `{{severity}} {{type_label}} {{hostname}} {{matched_value}}
   {{rule_description}}` gibi placeholder'lar desteklenir.
+- **Zamanlı raporlar:** Panelden yapılandırılan periyotlarla özet e-posta raporu gönderilir.
 - **Webhook:** Alarmlar JSON olarak hedef URL'ye POST edilir (özel başlık desteği).
 - **Syslog / Splunk HEC / QRadar:** SIEM entegrasyonu (başlangıçta yapılandırılır).
 
 ---
 
-## 8. Güvenlik Sertleştirme (Sunucu)
+## 8. Alarm Operasyonu ve Raporlama
+
+- **Triyaj:** Alarmların durumu (açık/inceleniyor/çözüldü...), atanan kişi, çözüm notu ve
+  **yorum dizisi** panelden yönetilir (`PATCH /alerts/{id}/triage`, `/comments`).
+- **Kullanıcı risk skoru:** UEBA-lite — olay şiddeti ve aksiyona göre ağırlıklı kullanıcı
+  risk sıralaması (`/reports/user-risk`).
+- **Canlı akış:** Olaylar SSE ile panele gerçek zamanlı düşer (`/events/stream`).
+- **Raporlar:** Dashboard, kural/grup/hassas-veri-türü kırılımları, ajan ve kural detay
+  raporları, kullanıcı etkinliği, uyumluluk (ISO 27001/KVKK) ve CSV dışa aktarım.
+
+---
+
+## 9. Güvenlik Sertleştirme (Sunucu)
 
 | Kontrol | Uygulama |
 |---------|----------|
 | HTTP başlıkları | HSTS (preload), CSP, X-Frame-Options DENY, COOP/CORP, Permissions-Policy, nosniff |
 | Bilgi sızıntısı | `Server` başlığı maskeli, generic hata mesajları, build bilgisi yalnızca admin'e |
 | Brute-force | IP başına 10 hatada 15 dk kilit; login 5/60sn rate-limit |
-| Girdi doğrulama | UUID/enum/uzunluk/format; arama girdisi sanitizasyonu |
-| SQLi | GORM parametreli sorgular; sabit/whitelist sıralama; raw query'ler parametreli |
+| Rate-limit | **Global API: IP başına 600/dk** (tüm `/api/`); yazma uçları 60/dk; arama 30/dk. IP tespiti güvenilir proxy listesiyle (`X-Forwarded-For` spoof'a kapalı) |
+| İstek çözme | **Sıkı JSON decode**: `Content-Type: application/json` zorunlu, gövde 1 MiB sınırlı, gövde sonrası fazladan veri reddi — tüm create/update uçlarında |
+| Kaynak tavanları | **Mutlak üst sınırlar**: grup 1000, politika 2000, kullanıcı 1000, rol 200, enrollment token 1000 — çöp kayıt birikimi kalıcı engellenir (aşımda 409) |
+| Girdi doğrulama | UUID/enum/uzunluk/format; kontrol karakteri ayıklama; JSON dizi boyut/öğe sınırları; arama girdisi sanitizasyonu |
+| SQLi | GORM parametreli sorgular; sabit/whitelist sıralama; raw query'ler parametreli; LDAP filtre escape |
 | Mantıksal | IDOR'a karşı UUID kontrolü, admin rol kilidi, self-delete koruması, mass-assignment whitelist |
-| DoS | İstek gövdesi sınırı (admin 1MB, agent 10MB), worker kuyruğu, rate-limit |
+| Uzaktan komut | Tüm ajan komutlarına `command_id` + `issued_at`; güncellemede Ed25519 imza + SHA-256 + hedef sürüm **zorunlu** (fail-closed) |
+| Ajan bütünlüğü | Heartbeat'teki audit hash çıpası saklı değerle kıyaslanır; gerileme/uyumsuzlukta kritik alarm (`agent_audit_anomaly`) |
+| DoS | İstek gövdesi sınırı (admin 1MB, agent 10MB), worker kuyruğu + dead-letter, rate-limit, graceful shutdown |
 
 ---
 
-## 9. Ölçeklendirme
+## 10. Ölçeklendirme
 
 - **Yatay olay işleme:** Redis kuyruğu + worker havuzu; 50–3000 istemci hedeflenir.
 - **Arama:** Yüksek hacimde OpenSearch devreye alınır; kapalıyken PostgreSQL ile çalışır.
+- **Canary rollout:** Ajan sürüm yükseltmeleri önce canary grubuna gider; soak süresi
+  sonunda sağlıklıysa otomatik terfi, değilse dağıtım durdurulur.
 - **Durum:** Sunucu durumsuzdur (oturum/rate-limit Redis'te); önüne yük dengeleyici
   konabilir (TLS sonlandırma ve gerçek IP için `X-Forwarded-For` güvenilir proxy listesiyle).
+- Çok düğümlü kurulum için: [Dağıtım Topolojisi](docs/TOPOLOGY.md) ve
+  `scripts/cluster-install.sh`.
 
 ---
 
-## 10. Veritabanı Şeması (Özet)
+## 11. Veritabanı Şeması (Özet)
 
-`agent_groups` · `agents` · `events` · `policies` · `alerts` · `audit_log` ·
-`admin_users` · `app_settings` · `enrollment_tokens` (GORM `AutoMigrate` ile yönetilir).
+`agent_groups` · `agents` · `events` · `policies` · `alerts` · `alert_comments` ·
+`audit_log` · `admin_users` · `admin_roles` · `app_settings` · `enrollment_tokens` ·
+`revoked_certs` · `file_fingerprints` · `rollouts` (GORM `AutoMigrate` ile yönetilir).
 
 ---
 
-## 11. Operasyon
+## 12. Operasyon
 
 ```bash
 systemctl status dlp-server
 journalctl -u dlp-server -f
 curl -sk https://localhost:9443/health           # canlılık
-# Detaylı sağlık (JWT): /api/v1/health/detailed → DB, Redis, OpenSearch, worker, runtime
+# Detaylı sağlık (JWT): /api/v1/health/detailed → DB, Redis, OpenSearch, worker (+dead-letter), runtime
+# Prometheus: /metrics (METRICS_TOKEN ile)
 ```
 
-**Yedekleme:** `pg_dump` (PostgreSQL) + `/etc/dlp-server` (config, sertifikalar, anahtarlar).
-**Saklama:** Olay/alarm saklama süreleri panelden ayarlanır (ISO 27001 için ≥365 gün önerilir).
+**Yedekleme:** `pg_dump` (PostgreSQL) + `/etc/dlp-server` (config, sertifikalar,
+anahtarlar) + `/var/lib/dlp-server/license.lic`.
+**Saklama:** Olay/alarm saklama süreleri panelden ayarlanır ve **otomatik uygulanır**
+(12 saatte bir süpürme; ISO 27001 için ≥365 gün önerilir).
