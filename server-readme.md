@@ -316,6 +316,29 @@ Böylece imha edilen olaylara Arama ekranından erişim kalmaz (ISO 27001 A.5.33
 ve shard gereksiz şişmez. Silme hatası süpürmeyi durdurmaz, bir sonraki turda
 tekrar denenir.
 
+**İndeks–veritabanı mutabakatı (`scripts/opensearch-reconcile.sh`):** Saklama
+süpürmesi yalnızca **zamana** bakar. Elle silinen kayıtların (panelden silinen
+bir ajanın olayları, `db-reset.sh` ile temizlenen test verisi) indeksteki
+kopyaları, saklama süresi dolana kadar orada kalır ve Performans ekranında
+"indekste fazla" olarak görünür. Bu script farkı **kimlik bazında** kapatır:
+indeksteki her belgenin PostgreSQL'de karşılığı olup olmadığına bakar,
+olmayanları siler.
+
+```bash
+# Sunucuda çalıştırılır. Varsayılan: yalnızca tara, göster, onay iste.
+scripts/opensearch-reconcile.sh
+scripts/opensearch-reconcile.sh --dry-run                 # asla silme
+scripts/opensearch-reconcile.sh --from=2026-07-01 --to=2026-07-31
+scripts/opensearch-reconcile.sh --yes --out=/tmp/stale.txt
+```
+
+Güvenlik davranışı (hepsi test edilmiştir): PostgreSQL'e erişilemezse veya
+`events` tablosu boşsa **hiçbir belge silinmez** — aksi hâlde "hiç olay yok"
+sanılıp indeksin tamamı silinebilirdi. Tarama sırasında veritabanı sorgusu
+başarısız olursa script o noktada durur; kısmi sonuca göre silme yapmaz.
+Küme KIRMIZI durumdayken de çalışmaz. Yapılandırma `/etc/dlp-server/config.env`
+dosyasından okunur (`--config` ile değiştirilebilir).
+
 Grafiklerin kaynağı `internal/telemetry` içindeki örnekleyicidir: 15 saniyede bir
 örnek alır, bellekte son 1 saati tutar (yeniden başlatmada sıfırlanır). OpenSearch
 küme sorguları istek başına değil, örnekleme turunda bir kez yapılır.
