@@ -78,6 +78,9 @@ func (p *Pool) Start(ctx context.Context) {
 		go p.runWorker(ctx, i)
 	}
 	go p.runAlertWorker(ctx)
+	if p.search != nil {
+		go p.runIndexRetryWorker(ctx)
+	}
 }
 
 // reclaimOrphans processing:* listelerinde kalan işleri ana kuyruğa geri taşır.
@@ -227,7 +230,15 @@ func (p *Pool) processEvent(ctx context.Context, job EventJob) error {
 
 	if p.search != nil {
 		if err := p.search.IndexEvent(ctx, job.Event); err != nil {
-			log.Warn().Err(err).Str("event_id", job.Event.ID).Msg("OpenSearch index hatası (ihmal)")
+			// Olay PostgreSQL'e yazıldı, kaybolmadı — yalnızca arama kopyası
+			// eksik kaldı. Olayı düşürmek yerine yeniden deneme takvimine
+			// alıyoruz; kayıt oradan kimliğiyle okunup tekrar indekslenir.
+			p.metrics.IndexFailed.Add(1)
+			p.enqueueIndexRetry(ctx, job.Event.ID)
+			log.Warn().Err(err).Str("event_id", job.Event.ID).
+				Msg("OpenSearch index hatası, yeniden deneme takvimine alındı")
+		} else {
+			p.metrics.Indexed.Add(1)
 		}
 	}
 

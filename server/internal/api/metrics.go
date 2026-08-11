@@ -76,6 +76,19 @@ func (h *MetricsHandler) Serve(w http.ResponseWriter, r *http.Request) {
 		m.counter("linuxdlp_events_failed_total", "İşleme hatası sayacı", float64(wm.Failed.Load()))
 		m.counter("linuxdlp_events_retried_total", "Yeniden kuyruğa alma sayacı", float64(wm.Retried.Load()))
 		m.counter("linuxdlp_events_deadletter_total", "Dead-letter'a taşınma sayacı", float64(wm.DeadLetter.Load()))
+		m.counter("linuxdlp_events_indexed_total", "OpenSearch'e indekslenen olay sayacı", float64(wm.Indexed.Load()))
+		m.counter("linuxdlp_events_index_failed_total", "İlk denemede indekslenemeyen olay sayacı", float64(wm.IndexFailed.Load()))
+		m.counter("linuxdlp_events_index_retried_total", "İndeksleme yeniden deneme takvimine alınan olay sayacı", float64(wm.IndexRetried.Load()))
+		m.counter("linuxdlp_events_index_recovered_total", "Yeniden denemede indekslenen olay sayacı", float64(wm.IndexRecovered.Load()))
+		m.counter("linuxdlp_events_index_dead_total", "Tüm denemelere rağmen indekslenemeyen olay sayacı", float64(wm.IndexDeadLetter.Load()))
+		m.counter("linuxdlp_events_index_dropped_total", "Yeniden denemeden önce saklama süresi dolup silinmiş olay sayacı", float64(wm.IndexDropped.Load()))
+
+		if retryDepth, err := h.worker.IndexRetryDepth(r.Context()); err == nil {
+			m.gauge("linuxdlp_index_retry_depth", "Bekleyen indeksleme yeniden denemesi", float64(retryDepth))
+		}
+		if deadDepth, err := h.worker.IndexDeadDepth(r.Context()); err == nil {
+			m.gauge("linuxdlp_index_dead_depth", "Kalıcı olarak indekslenemeyen olay", float64(deadDepth))
+		}
 	}
 
 	m.gauge("linuxdlp_goroutines", "Aktif goroutine sayısı", float64(runtime.NumGoroutine()))

@@ -2,7 +2,7 @@ import { type ReactNode } from 'react'
 import { useLocation, Link } from 'react-router-dom'
 import {
   Shield, LayoutDashboard, Activity, Bell, BookOpen,
-  Users, Settings, Search, LogOut, Monitor, FileText, ChevronRight, HeartPulse, Boxes, Fingerprint, Rocket,
+  Users, Settings, Search, LogOut, Monitor, FileText, ChevronRight, HeartPulse, Boxes, Fingerprint, Rocket, Gauge,
 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 
@@ -32,6 +32,7 @@ const navGroups: { title: string; items: { path: string; label: string; icon: ty
     items: [
       { path: '/users',    label: 'Kullanıcılar',   icon: Users,      screen: 'users' },
       { path: '/system',   label: 'Sistem Sağlığı', icon: HeartPulse, screen: 'system' },
+      { path: '/performance', label: 'Performans',  icon: Gauge,      screen: 'performance' },
       { path: '/settings', label: 'Ayarlar',        icon: Settings,   screen: 'settings' },
     ],
   },

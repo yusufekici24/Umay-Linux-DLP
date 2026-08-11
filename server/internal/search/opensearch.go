@@ -22,11 +22,20 @@ type Config struct {
 	Index      string
 	CACertPath string // güvenlik açık cluster için CA (HTTPS)
 	Insecure   bool   // self-signed sertifika doğrulamasını atla
+	// Shards/Replicas yalnızca indeks İLK oluşturulurken uygulanır; var olan
+	// indeksin shard sayısı değiştirilemez (replika sayısı OpenSearch tarafında
+	// elle güncellenebilir). Tek düğümlü kurulumda replika 0 doğru seçimdir,
+	// çok düğümlü kümede 1 önerilir.
+	Shards   int
+	Replicas int
 }
 
 type Client struct {
 	cfg        Config
 	httpClient *http.Client
+	// slowClient toplu silme gibi uzun sürebilen yönetim çağrıları için;
+	// httpClient'ın 10 sn'lik timeout'u bunlara yetmez.
+	slowClient *http.Client
 }
 
 func New(cfg Config) *Client {
@@ -49,10 +58,21 @@ func New(cfg Config) *Client {
 	}
 	transport.TLSClientConfig = tlsCfg
 
+	if cfg.Shards < 1 {
+		cfg.Shards = 1
+	}
+	if cfg.Replicas < 0 {
+		cfg.Replicas = 0
+	}
+
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{
 			Timeout:   10 * time.Second,
+			Transport: transport,
+		},
+		slowClient: &http.Client{
+			Timeout:   5 * time.Minute,
 			Transport: transport,
 		},
 	}
@@ -193,8 +213,8 @@ func (c *Client) CreateIndex(ctx context.Context) error {
 			},
 		},
 		"settings": map[string]any{
-			"number_of_shards":   1,
-			"number_of_replicas": 0,
+			"number_of_shards":   c.cfg.Shards,
+			"number_of_replicas": c.cfg.Replicas,
 		},
 	}
 
