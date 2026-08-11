@@ -240,6 +240,142 @@ export interface SystemHealth {
   checked_at: string
 }
 
+export const performanceAPI = {
+  report: () => api.get<PerformanceReport>('/api/v1/performance'),
+}
+
+export type AssessmentLevel = 'ok' | 'info' | 'warn' | 'critical'
+
+export interface Assessment {
+  id: string
+  level: AssessmentLevel
+  area: 'pipeline' | 'opensearch' | 'postgres' | 'redis' | 'mimari'
+  title: string
+  finding: string
+  action: string
+  metric?: string
+}
+
+export interface PerfSample {
+  t: string
+  queue_depth: number
+  dead_letter: number
+  processed_total: number
+  failed_total: number
+  processed_per_sec: number
+  failed_per_sec: number
+  os_reachable: boolean
+  os_index_per_sec: number
+  os_index_latency_ms: number
+  os_query_per_sec: number
+  os_query_latency_ms: number
+  os_heap_pct: number
+  os_cpu_pct: number
+  os_write_queue: number
+  os_write_rejected: number
+  os_docs: number
+  os_store_bytes: number
+  os_shard_fill_pct: number
+}
+
+export interface OSNodeStat {
+  name: string
+  roles: string[] | null
+  cpu_percent: number
+  load_1m: number
+  heap_used_bytes: number
+  heap_max_bytes: number
+  heap_used_percent: number
+  old_gc_count: number
+  old_gc_time_ms: number
+  disk_total_bytes: number
+  disk_free_bytes: number
+  disk_used_percent: number
+  watermark: 'ok' | 'low' | 'high' | 'flood'
+  index_current: number
+  segments: number
+  write_queue: number
+  write_active: number
+  write_rejected: number
+  search_queue: number
+  search_active: number
+  search_rejected: number
+}
+
+export interface PerformanceReport {
+  generated_at: string
+  verdict: AssessmentLevel
+  sample_interval_seconds: number
+  history_span_seconds: number
+  ingest: {
+    events_5m: number; events_1h: number; events_24h: number
+    eps_5m: number; eps_1h: number; eps_24h: number
+    events_per_agent_day: number; active_agents: number
+    oldest_event_at?: string
+  }
+  pipeline: {
+    workers: number; queue_depth: number; dead_letter: number
+    processed_total: number; failed_total: number; retried_total: number
+    dead_letter_total: number; indexed_total: number; index_failed_total: number
+    index_retried_total: number; index_recovered_total: number
+    index_dead_total: number; index_dropped_total: number
+    index_retry_depth: number; index_dead_depth: number
+    throughput_now: number; throughput_avg_1h: number; throughput_peak_1h: number
+    queue_slope_per_sec: number; backlog_eta_sec: number; uptime_seconds: number
+  }
+  opensearch: {
+    enabled: boolean; reachable: boolean; error?: string; sampled_at?: string
+    index_name: string
+    cluster: {
+      name: string; status: string; nodes: number; data_nodes: number
+      active_primary_shards: number; active_shards: number; relocating_shards: number
+      initializing_shards: number; unassigned_shards: number
+      active_shards_percent: number; pending_tasks: number; task_max_waiting_ms: number
+    }
+    index: {
+      name: string; exists: boolean; health: string; status: string
+      primary_shards: number; replicas: number; docs: number; docs_deleted: number
+      store_bytes: number; primary_store_bytes: number; segments: number
+      index_total: number; index_time_ms: number; index_failed: number
+      query_total: number; query_time_ms: number; merge_current: number; refresh_time_ms: number
+    }
+    shard: {
+      shard_count: number; bytes_per_shard: number; docs_per_shard: number
+      bytes_per_doc: number; size_percent: number; docs_percent: number
+      fill_percent: number; verdict: 'ok' | 'watch' | 'critical'
+    }
+    nodes: OSNodeStat[] | null
+    index_per_sec: number; index_latency_ms: number
+    query_per_sec: number; query_latency_ms: number; index_peak_1h: number
+    load_level: string
+    days_to_shard_full: number
+    drift: {
+      pg_events: number; pg_exact: boolean; os_docs: number; delta: number
+      missing_in_os: number; stale_in_os: number; coverage_pct: number; retention_days: number
+    }
+    limits: {
+      shard_size_soft_limit_bytes: number; shard_doc_limit: number
+      watermark_high: number; watermark_flood: number
+    }
+  }
+  postgres: {
+    database_bytes: number; events_bytes: number; alerts_bytes: number
+    events_rows: number; events_rows_exact: boolean; alerts_rows: number
+    cache_hit_pct: number; connections: number; max_connections: number
+    pool_open: number; pool_in_use: number; pool_idle: number; pool_wait_count: number
+    bytes_per_event: number
+  }
+  redis: {
+    available: boolean; used_memory_bytes: number; max_memory_bytes: number
+    fragmentation_ratio: number; connected_clients: number; ops_per_sec: number
+    keyspace_hits: number; keyspace_misses: number; hit_rate_pct: number
+    evicted_keys: number; blocked_clients: number; maxmemory_policy?: string
+  }
+  server_goroutines: number
+  history: PerfSample[] | null
+  assessments: Assessment[]
+}
+
 export const eventsAPI = {
   list: (params?: Record<string, string>) =>
     api.get<DLPEvent[]>('/api/v1/events', { params }),
@@ -253,6 +389,8 @@ export const eventsAPI = {
     api.get<{ available: boolean; depth: number }>('/api/v1/events/dead-letter'),
   requeueDeadLetter: () =>
     api.post<{ requeued: number }>('/api/v1/events/dead-letter/requeue'),
+  requeueIndexDeadLetter: () =>
+    api.post<{ requeued: number }>('/api/v1/events/index-dead-letter/requeue'),
   exportCSV: (from: string, to: string, ruleDescription?: string) =>
     api.get('/api/v1/reports/events/export', {
       params: { format: 'csv', from, to, ...(ruleDescription ? { rule_description: ruleDescription } : {}) },

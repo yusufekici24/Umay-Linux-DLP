@@ -29,7 +29,10 @@ var managedScreens = []screenDef{
 	{"system", "Sistem Sağlığı"},
 }
 
-var adminOnlyScreens = []string{"search", "users", "settings"}
+// performance ekranı adminOnly: OpenSearch shard/disk/heap ve veritabanı iç
+// durumunu açtığı için yetki gruplarına dağıtılmaz.
+
+var adminOnlyScreens = []string{"search", "users", "settings", "performance"}
 
 var roleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,31}$`)
 

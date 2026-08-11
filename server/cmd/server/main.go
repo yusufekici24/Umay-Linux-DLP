@@ -33,6 +33,7 @@ import (
 	"github.com/linuxdlp/server/internal/search"
 	"github.com/linuxdlp/server/internal/secret"
 	"github.com/linuxdlp/server/internal/version"
+	"github.com/linuxdlp/server/internal/telemetry"
 	"github.com/linuxdlp/server/internal/worker"
 	"github.com/linuxdlp/server/internal/ws"
 	"github.com/rs/zerolog"
@@ -105,6 +106,8 @@ func main() {
 			Index:      cfg.OpenSearch.Index,
 			CACertPath: cfg.OpenSearch.CACertPath,
 			Insecure:   cfg.OpenSearch.Insecure,
+			Shards:     cfg.OpenSearch.Shards,
+			Replicas:   cfg.OpenSearch.Replicas,
 		})
 
 		_ = searchClient.CreateIndex(nil)
@@ -181,9 +184,17 @@ func main() {
 	defer workerPool.Stop()
 	log.Info().Int("workers", numWorkers).Msg("worker havuzu başlatıldı")
 
+	// Performans örnekleyici: kuyruk derinliği, worker verimi ve OpenSearch
+	// sayaçlarını periyodik örnekleyip bellekte son 1 saati tutar. Panel
+	// grafiklerinin kaynağı budur; OpenSearch küme sorguları istek başına
+	// değil burada, tur başına bir kez yapılır.
+	perfSampler := telemetry.New(workerPool, searchClient, telemetry.DefaultInterval, telemetry.DefaultCapacity)
+	perfSampler.Start(ctx)
+	defer perfSampler.Stop()
+
 	// Saklama süresi dolan olay/alarm kayıtlarını periyodik siler
 	// (event_retention_days / alert_retention_days ayarları, A.5.33).
-	worker.NewRetentionWorker(gormDB).Start(ctx)
+	worker.NewRetentionWorker(gormDB).WithSearch(searchClient).Start(ctx)
 
 	// Zamanlanmış özet raporlarını (günlük/haftalık) e-posta ile gönderir.
 	worker.NewScheduledReportWorker(gormDB, notifier).Start(ctx)
@@ -314,6 +325,11 @@ func main() {
 
 	adminMux.Handle("GET /api/v1/health/detailed", jwtMiddleware(http.HandlerFunc(healthHandler.Detailed)))
 
+	// Performans/kapasite raporu — altyapı iç durumunu (OpenSearch shard'ları,
+	// disk, heap, kuyruk) açtığı için admin ile sınırlı.
+	performanceHandler := api.NewPerformanceHandler(gormDB, rawRedis, workerPool, searchClient, perfSampler, numWorkers)
+	adminMux.Handle("GET /api/v1/performance", jwtMiddleware(requireAdmin(http.HandlerFunc(performanceHandler.Report))))
+
 	adminMux.Handle("GET /api/v1/license", jwtMiddleware(http.HandlerFunc(licenseHandler.Status)))
 	adminMux.Handle("POST /api/v1/license", jwtMiddleware(requireAdmin(http.HandlerFunc(licenseHandler.Upload))))
 
@@ -362,6 +378,7 @@ func main() {
 	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(http.HandlerFunc(eventBroker.Stream)))
 	adminMux.Handle("GET /api/v1/events/dead-letter", jwtMiddleware(http.HandlerFunc(eventHandler.DeadLetterStatus)))
 	adminMux.Handle("POST /api/v1/events/dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.DeadLetterRequeue))))
+	adminMux.Handle("POST /api/v1/events/index-dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.IndexDeadLetterRequeue))))
 
 	fingerprintHandler := api.NewFingerprintHandler(gormDB, hub)
 	adminMux.Handle("GET /api/v1/fingerprints", jwtMiddleware(http.HandlerFunc(fingerprintHandler.List)))

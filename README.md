@@ -1,6 +1,6 @@
 # LinuxDLP — Kurumsal Veri Sızıntısı Önleme Platformu
 
-**Sürüm: 1.1.0** (agent + server)
+**Sürüm: 1.1.1** (agent + server)
 
 LinuxDLP, Linux istemciler üzerinde çalışan hafif bir **ajan** ile bu ajanları merkezi
 olarak yöneten bir **sunucu** ve **web yönetim panelinden** oluşan, uçtan uca veri
@@ -256,9 +256,31 @@ make bump                       # agent + server patch sürümünü artır
 ./scripts/deploy.sh --agent     # ek olarak agent .deb üret ve panele yükle
 ```
 
-Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.1.0**).
+### Sürümleme ve değişiklik günlüğü
+
+Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.1.1**).
 Paketler benzersiz sürümle damgalanır; aynı sürümün yeniden kurulumunda mevcut
 enrollment korunur.
+
+Projede izlenen yöntem:
+
+1. **SemVer** (`MAJOR.MINOR.PATCH`) kullanılır. Ajan ve sunucu sürümleri
+   **eş tutulur** — yalnızca biri değişse bile ikisi birden artırılır, böylece
+   sahadaki bir kurulumun hangi bileşen çiftini çalıştırdığı tek numaradan okunur.
+2. Her yeni özellik veya düzeltme devreye alınırken `make bump` ile **PATCH**
+   bir artırılır. MINOR/MAJOR geçişleri (kapsamlı değişiklik, kırıcı değişiklik)
+   elle belirlenir.
+3. Aynı değişiklikle birlikte **[CHANGELOG.md](CHANGELOG.md)** dosyasına o sürümün
+   girdisi yazılır: neyin `Eklendi` / `Değişti` / `Düzeltildi` / `Güvenlik`
+   başlığına girdiği ve **neden** yapıldığı. Sürüm notu, GitHub Release metni ve
+   müşteri bilgilendirmesi bu girdiden üretilir.
+4. Sürüm `git tag vX.Y.Z` ile etiketlenir ve GitHub Release olarak yayımlanır.
+
+```bash
+make version                    # mevcut sürümleri göster
+make bump                       # agent + server PATCH +1 (ikisi birden)
+# ardından CHANGELOG.md'ye yeni sürüm başlığı eklenir
+```
 
 **İmzalama araçları (operatör):**
 
@@ -276,6 +298,8 @@ make license-issue CUSTOMER=.. EXPIRES=YYYY-AA-GG MAX_AGENTS=..   # .lic üret
 
 ## 10. Dokümantasyon
 
+- **[Değişiklik Günlüğü](CHANGELOG.md)** — sürüm sürüm neyin eklendiği, değiştiği
+  ve düzeltildiği.
 - **[Kullanım Kılavuzu](docs/KULLANIM_KILAVUZU.md)** — kurulum, yapılandırma,
   panel kullanımı, politika yönetimi, karantina, parmak izleri, rollout, sorun giderme.
 - [Dağıtım Topolojisi](docs/TOPOLOGY.md) — tek-node'dan 4-node'a ölçekleme.

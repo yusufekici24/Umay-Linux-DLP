@@ -216,6 +216,32 @@ func (h *EventHandler) DeadLetterRequeue(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]int{"requeued": moved})
 }
 
+// indexDeadLetterQueue arama indeksine yazılamayan olayların operasyonel yüzeyi.
+type indexDeadLetterQueue interface {
+	IndexDeadDepth(ctx context.Context) (int64, error)
+	RequeueIndexDeadLetters(ctx context.Context, max int) (int, error)
+}
+
+// IndexDeadLetterRequeue tüm denemeleri tükenmiş olayları yeniden indeksleme
+// takvimine alır (OpenSearch kesintisi giderildikten sonra operatör tetikler).
+func (h *EventHandler) IndexDeadLetterRequeue(w http.ResponseWriter, r *http.Request) {
+	dlq, ok := h.queue.(indexDeadLetterQueue)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "worker havuzu etkin değil")
+		return
+	}
+	moved, err := dlq.RequeueIndexDeadLetters(r.Context(), 5000)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "yeniden kuyruğa alma başarısız")
+		return
+	}
+	if claims := auth.GetClaims(r.Context()); claims != nil {
+		writeAudit(h.db, "admin", claims.ActorID, "index_dead_letter_requeue", "events", "",
+			r.RemoteAddr, "requeued="+strconv.Itoa(moved))
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"requeued": moved})
+}
+
 func isValidEventType(t string) bool {
 	valid := map[string]bool{
 		"file_access": true, "file_transfer": true,

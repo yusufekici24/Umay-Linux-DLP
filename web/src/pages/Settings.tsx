@@ -532,12 +532,12 @@ ENROLLMENT_TOKEN=<otomatik-dolu>`}
                 <textarea
                   value={merged.alert_email_body_template ?? ''}
                   onChange={e => set('alert_email_body_template', e.target.value)}
-                  placeholder={'Boş = varsayılan şablon.\n\nKullanılabilir: {{severity}} {{type_label}} {{hostname}} {{user}} {{login_user}} {{command}} {{cmdline}} {{match_types}} {{matched_value}} {{rule_description}} {{path}} {{action}} {{timestamp}} {{event_id}} {{agent_id}}'}
+                  placeholder={'Boş = varsayılan şablon.\n\nKullanılabilir: {{severity}} {{type_label}} {{hostname}} {{match_types}} {{matched_value}} {{rule_description}} {{path}} {{action}} {{timestamp}} {{event_id}} {{agent_id}}'}
                   rows={8}
                   className="input text-xs font-mono"
                 />
                 <p className="text-[11px] text-gray-600">
-                  Placeholder'lar: <span className="font-mono text-gray-500">{'{{severity}} {{type_label}} {{hostname}} {{user}} {{cmdline}} {{match_types}} {{matched_value}} {{rule_description}} {{path}} {{action}} {{timestamp}}'}</span>
+                  Placeholder'lar: <span className="font-mono text-gray-500">{'{{severity}} {{type_label}} {{hostname}} {{match_types}} {{matched_value}} {{rule_description}} {{path}} {{action}} {{timestamp}}'}</span>
                 </p>
               </div>
 

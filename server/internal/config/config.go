@@ -57,6 +57,10 @@ type OpenSearchConfig struct {
 	Index      string
 	CACertPath string
 	Insecure   bool
+	// Yalnızca indeks ilk oluşturulurken uygulanır. Çok düğümlü kümede
+	// OPENSEARCH_REPLICAS=1 önerilir; tek düğümde 0 doğru değerdir.
+	Shards   int
+	Replicas int
 }
 
 type NotifyConfig struct {
@@ -157,6 +161,8 @@ func Load() (*Config, error) {
 		Index:      env("OPENSEARCH_INDEX", "linuxdlp-events"),
 		CACertPath: env("OPENSEARCH_CA_CERT", ""),
 		Insecure:   envBool("OPENSEARCH_INSECURE", false),
+		Shards:     envInt("OPENSEARCH_SHARDS", 1),
+		Replicas:   envInt("OPENSEARCH_REPLICAS", 0),
 	}
 
 	if cfg.DB.Password == "" {

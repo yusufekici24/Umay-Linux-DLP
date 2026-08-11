@@ -16,6 +16,7 @@ import Reports from './pages/Reports'
 import Users from './pages/Users'
 import Settings from './pages/Settings'
 import SystemHealth from './pages/SystemHealth'
+import Performance from './pages/Performance'
 
 const qc = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 10_000 } },
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="/users"      element={<ProtectedRoute screen="users"><Users /></ProtectedRoute>} />
           <Route path="/settings"   element={<ProtectedRoute screen="settings"><Settings /></ProtectedRoute>} />
           <Route path="/system"     element={<ProtectedRoute screen="system"><SystemHealth /></ProtectedRoute>} />
+          <Route path="/performance" element={<ProtectedRoute screen="performance"><Performance /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

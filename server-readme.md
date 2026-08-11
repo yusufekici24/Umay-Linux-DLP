@@ -100,6 +100,7 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | `JWT_PRIVATE_KEY_PATH` `JWT_PUBLIC_KEY_PATH` | JWT RSA anahtarları |
 | `TLS_CA_CERT_PATH` `TLS_CA_KEY_PATH` `TLS_SERVER_CERT_PATH` `TLS_SERVER_KEY_PATH` | Sertifikalar |
 | `OPENSEARCH_URL` `OPENSEARCH_USERNAME` `OPENSEARCH_PASSWORD` `OPENSEARCH_INDEX` | Arama (ops.) |
+| `OPENSEARCH_SHARDS` (vars. 1) `OPENSEARCH_REPLICAS` (vars. 0) | İndeks ilk oluşturulurken uygulanır; çok düğümlü kümede replika 1 önerilir |
 | `WORKER_COUNT` | Worker sayısı (vars. CPU×2, max 8) |
 | `LICENSE_FILE` | Lisans dosyası yolu (vars. `/var/lib/dlp-server/license.lic`) |
 | `METRICS_TOKEN` | Prometheus `/metrics` erişim token'ı (boşsa uç kapalı) |
@@ -157,6 +158,7 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | POST/GET/DELETE | `/api/v1/enrollment/tokens...` | **admin** |
 | GET/POST | `/api/v1/agent/download` · `/package/info` · `/token/regenerate` | **admin** |
 | GET | `/api/v1/version` · `/health` · `/api/v1/health/detailed` | sürüm/health: herkes, detaylı: JWT |
+| GET | `/api/v1/performance` | **admin** — performans/kapasite raporu |
 | GET | `/metrics` | statik token (`METRICS_TOKEN`) — Prometheus |
 
 ---
@@ -278,3 +280,42 @@ curl -sk https://localhost:9443/health           # canlılık
 anahtarlar) + `/var/lib/dlp-server/license.lic`.
 **Saklama:** Olay/alarm saklama süreleri panelden ayarlanır ve **otomatik uygulanır**
 (12 saatte bir süpürme; ISO 27001 için ≥365 gün önerilir).
+
+### Performans ve kapasite ekranı (panel → Sistem → Performans, admin)
+
+`GET /api/v1/performance` ham metriklerin yanında bir **değerlendirme listesi**
+döndürür: her bulgu için seviye (ok/info/warn/critical), ne olduğu ve ne yapılması
+gerektiği. Ekran şu soruları sayıya bağlar:
+
+- **OpenSearch ne kadar yoğun?** Küme sağlığı, indeksleme/arama hızı ve gecikmesi,
+  düğüm başına JVM heap · CPU · disk, thread pool kuyruk/red sayaçları.
+- **Shard'lar dolu mu?** Shard başına boyut (50 GB yumuşak sınır) ve belge sayısı
+  (Lucene'in ~2,1 milyar sert sınırı) doluluk yüzdesiyle; mevcut olay hızıyla
+  sınıra kalan gün projeksiyonu.
+- **Arama kopyası eksik mi?** PostgreSQL olay sayısı ile indeks belge sayısı
+  karşılaştırılır. İndekste **eksik** belge kalıcı indeksleme kaybını, **fazla**
+  belge saklama süpürmesinin indekse henüz ulaşmadığını gösterir.
+- **Filebeat gerekli mi?** Hayır. Olay hattı `ajan → HTTPS → Redis kuyruğu →
+  worker → PostgreSQL + OpenSearch` şeklindedir; taşınacak bir log dosyası yoktur
+  ve Filebeat'in dayanıklı tampon rolünü Redis kuyruğu + processing listesi +
+  dead-letter zaten üstlenir. İndeksleme hataları da yeniden deneme takvimine
+  alındığı için taşıma katmanında kapatılacak bir boşluk kalmaz.
+
+**İndeksleme yeniden denemesi (1.1.1):** Olay önce PostgreSQL'e yazılır, sonra
+indekslenir. İndeksleme hatası olayı düşürmez; olayın kimliği Redis'te bir
+yeniden deneme takvimine (`dlp:events:index:retry`, ZSET) alınır ve üstel geri
+çekilmeyle (30 sn → 30 dk, en fazla 6 deneme) tekrar denenir. Yeniden denemede
+kayıt PostgreSQL'den okunur — akış sunucu yeniden başlasa da sürer ve saklama
+süresi dolup silinmiş olay yanlışlıkla indekslenmez. Denemeleri tükenen olaylar
+`dlp:events:index:dead` listesine alınır; `POST /api/v1/events/index-dead-letter/requeue`
+ile yeniden takvime konur.
+
+**Saklama ve arama indeksi (1.1.1):** Süpürücü aynı kesim tarihini OpenSearch
+indeksine de uygular (`_delete_by_query`, `conflicts=proceed`, 50.000'lik turlar).
+Böylece imha edilen olaylara Arama ekranından erişim kalmaz (ISO 27001 A.5.33)
+ve shard gereksiz şişmez. Silme hatası süpürmeyi durdurmaz, bir sonraki turda
+tekrar denenir.
+
+Grafiklerin kaynağı `internal/telemetry` içindeki örnekleyicidir: 15 saniyede bir
+örnek alır, bellekte son 1 saati tutar (yeniden başlatmada sıfırlanır). OpenSearch
+küme sorguları istek başına değil, örnekleme turunda bir kez yapılır.
