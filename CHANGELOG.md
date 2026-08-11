@@ -13,6 +13,22 @@ binary'ye gömülür ve `.deb` paket sürümüne yansır.
 
 ---
 
+## [Yayınlanmamış]
+
+### Eklendi
+
+- `scripts/opensearch-reconcile.sh` — arama indeksindeki **fazla** belgeleri
+  temizler. Sunucuda çalıştırılır; indeksteki her belgenin PostgreSQL'de
+  karşılığı olup olmadığına bakar ve karşılığı olmayanları siler.
+  1.1.1'deki saklama süpürmesi yalnızca **zamana** bakar; elle silinen
+  kayıtların (panelden silinen ajanın olayları, `db-reset.sh` ile temizlenen
+  test verisi) indeksteki kopyaları saklama süresi dolana kadar orada kalır.
+  Bu script farkı kimlik bazında kapatır.
+  Varsayılan davranış yalnızca tarama + onay; PostgreSQL'e erişilemezse veya
+  `events` tablosu boşsa hiçbir şey silinmez (fail-closed).
+
+---
+
 ## [1.1.1] — 2026-08-11
 
 ### Eklendi
