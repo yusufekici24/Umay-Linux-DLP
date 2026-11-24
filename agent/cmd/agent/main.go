@@ -701,7 +701,9 @@ func (c *controlState) openPolicy(body []byte, agentID string) (apitypes.Policy,
 }
 
 func fetchPolicy(client *http.Client, serverURL, agentID string, eng *policy.Engine, features *policy.FeatureFlags, fpDB *monitor.FingerprintDB) error {
-	url := serverURL + "/api/v1/policies/active?agent_id=" + agentID
+	// signed=1: imzalı zarf iste (sunucu eski ajanlara düz biçim verir; bu ajan
+	// imzasız yanıtı openPolicy'de reddeder).
+	url := serverURL + "/api/v1/policies/active?signed=1&agent_id=" + agentID
 	resp, err := client.Get(url)
 	if err != nil {
 		return fmt.Errorf("politika isteği başarısız: %w", err)

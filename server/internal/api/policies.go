@@ -11,6 +11,7 @@ import (
 	"github.com/linuxdlp/server/internal/auth"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/ws"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -234,6 +235,15 @@ func (h *PolicyHandler) GetActive(w http.ResponseWriter, r *http.Request) {
 	merged.Fingerprints = fingerprintEntriesForAgents(h.db)
 	if merged.Fingerprints == nil {
 		merged.Fingerprints = []map[string]any{}
+	}
+	// Geçiş: 1.3.0+ ajan imzalı zarfı ?signed=1 ile ister ve imzasız yanıtı REDDEDER
+	// (format seçimi bu yüzden güvenliği düşürmez). <=1.2.x ajanlar zarfı politika
+	// sanıp boş kural setiyle körleşeceği için onlara eski düz biçim verilir.
+	// shortcut: eski biçim filo 1.3'e geçince (1.4.0'da) kaldırılmalı.
+	if r.URL.Query().Get("signed") != "1" {
+		log.Warn().Str("agent_id", agentID).Msg("eski ajan imzasız (eski biçim) politika aldı; ajanı 1.3.0+'a güncelleyin")
+		writeJSON(w, http.StatusOK, merged)
+		return
 	}
 	writeJSON(w, http.StatusOK, signPolicyEnvelope(agentID, merged, time.Now().UTC()))
 }
