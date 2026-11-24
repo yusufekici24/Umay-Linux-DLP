@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react'
-import { authAPI, kerberosAPI, meAPI, storeSession, type LoginResult } from '../api/client'
+import { authAPI, hasAccessToken, kerberosAPI, meAPI, storeSession, type LoginResult } from '../api/client'
 
 interface AuthState {
   token: string | null
@@ -28,7 +28,7 @@ async function loadProfile() {
 
 export function useAuth() {
   const [state, setState] = useState<AuthState>(() => ({
-    token: localStorage.getItem('dlp_token'),
+    token: hasAccessToken() ? 'mem' : null,
     role: localStorage.getItem('dlp_role'),
     screens: readScreens(),
   }))
@@ -38,7 +38,7 @@ export function useAuth() {
     if (!data.access_token) return data
     storeSession(data)
     await loadProfile()
-    setState({ token: data.access_token, role: localStorage.getItem('dlp_role'), screens: readScreens() })
+    setState({ token: 'mem', role: localStorage.getItem('dlp_role'), screens: readScreens() })
     return data
   }, [])
 
@@ -48,7 +48,7 @@ export function useAuth() {
 
   const logout = useCallback(async () => {
     try { await authAPI.logout() } catch { /* sunucu erişilemese de yerel oturum kapanır */ }
-    ;['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user'].forEach((k) => localStorage.removeItem(k))
+    ;['dlp_role', 'dlp_screens', 'dlp_user'].forEach((k) => localStorage.removeItem(k))
     setState({ token: null, role: null, screens: [] })
     window.location.href = '/login'
   }, [])

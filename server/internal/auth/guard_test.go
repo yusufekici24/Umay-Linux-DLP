@@ -63,13 +63,9 @@ func TestAuthenticateFlows(t *testing.T) {
 	if c := call(t, mw, "/x", refresh); c != 401 {
 		t.Fatalf("refresh korumalı uçta 401 olmalı, %d", c)
 	}
-	// canlı akış ?access_token= yolu: refresh yine reddedilir
-	q := RequireJWTQuery(m)
-	if c := call(t, q, "/s?access_token="+refresh, ""); c != 401 {
-		t.Fatalf("query yolunda refresh 401 olmalı, %d", c)
-	}
-	if c := call(t, q, "/s?access_token="+access, ""); c != 200 {
-		t.Fatalf("query yolunda access 200 olmalı, %d", c)
+	// ?access_token= query yolu kaldırıldı: geçerli access bile query'den kabul edilmez
+	if c := call(t, mw, "/s?access_token="+access, ""); c != 401 {
+		t.Fatalf("query'deki access_token reddedilmeli, %d", c)
 	}
 
 	// refresh rotasyonu: eski refresh ikinci kez kullanılamaz

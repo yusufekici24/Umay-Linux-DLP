@@ -85,7 +85,7 @@ var Rules = map[string]Rule{
 	"POST /api/v1/rollouts/{id}/abort":   {Level: AdminOnly},
 
 	"GET /api/v1/events":                            {Read, s("events")},
-	"GET /api/v1/events/stream":                     {Read, s("events", "dashboard")},
+	"POST /api/v1/events/stream-ticket":             {Read, s("events", "dashboard")},
 	"GET /api/v1/events/dead-letter":                {Read, s("events", "system")},
 	"POST /api/v1/events/dead-letter/requeue":       {Level: AdminOnly},
 	"POST /api/v1/events/index-dead-letter/requeue": {Level: AdminOnly},
@@ -135,7 +135,8 @@ var Rules = map[string]Rule{
 	"GET /api/v1/reports/agent-detail":    {Read, s("reports")},
 	"GET /api/v1/reports/rule-detail":     {Read, s("reports")},
 
-	"GET /api/v1/audit": {Level: AdminOnly},
+	"GET /api/v1/audit":        {Level: AdminOnly},
+	"GET /api/v1/audit/verify": {Level: AdminOnly},
 
 	"GET /api/v1/me":                    {Level: Personal},
 	"POST /api/v1/me/password":          {Level: Personal},
