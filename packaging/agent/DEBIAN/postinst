@@ -19,6 +19,10 @@ if [ -f "$SETUP_CONF" ]; then
     chmod 600 "$SETUP_CONF" 2>/dev/null || true
 fi
 
+# Eski (<=1.1.2) dosya tabanlı bildirim/gerekçe köprüsünün herkesçe okunabilir
+# artıkları (O7): RuntimeDirectoryPreserve=yes nedeniyle kalmış olabilir.
+rm -rf /run/dlp-agent/notifications /run/dlp-agent/justify 2>/dev/null || true
+
 # Masaüstü bildirim göstericisini (systemd --user) tüm kullanıcılar için bir
 # sonraki oturum açılışından itibaren etkinleştir. Daemon tek-örnek kilidi
 # kullandığından xdg autostart ile çakışsa bile çift bildirim olmaz.
