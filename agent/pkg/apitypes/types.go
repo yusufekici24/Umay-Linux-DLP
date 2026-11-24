@@ -219,6 +219,37 @@ type Policy struct {
 	// Fingerprints korunan doküman parmak izleri. nil → sunucu göndermedi,
 	// ajandaki mevcut veritabanı korunur; boş dizi → tümü silindi.
 	Fingerprints []FingerprintEntry `json:"fingerprints,omitempty"`
+
+	// USBControl USB aygıt denetimi (Faz 2). nil → mod "off".
+	USBControl *USBControl `json:"usb_control,omitempty"`
+}
+
+// USBControl modları.
+const (
+	USBModeOff              = "off"
+	USBModeAudit            = "audit"
+	USBModeBlockUnlisted    = "block_unlisted"
+	USBModeReadonlyUnlisted = "readonly_unlisted"
+)
+
+// USBControl USB depolama aygıtı izin listesi ve yazma engeli ayarları.
+type USBControl struct {
+	Mode      string          `json:"mode"`
+	Allowlist []USBAllowEntry `json:"allowlist,omitempty"`
+	// USBWrite "block": tüm çıkarılabilir USB ortamlarına yazma amaçlı açmalar
+	// fanotify ile reddedilir (içerik-bağımsız). "" / "allow": genel engel yok.
+	USBWrite string `json:"usb_write,omitempty"`
+	// FanotifyFail izin olayı zaman aşımında karar: "open" (varsayılan, izin ver)
+	// veya "closed" (reddet).
+	FanotifyFail      string `json:"fanotify_fail,omitempty"`
+	FanotifyTimeoutMs int    `json:"fanotify_timeout_ms,omitempty"`
+}
+
+// USBAllowEntry izin listesi satırı: VIDPID "vid:pid" (hex, büyük/küçük harf
+// duyarsız); Serial doluysa tam eşleşme (glob yok, büyük/küçük harf duyarlı).
+type USBAllowEntry struct {
+	VIDPID string `json:"vid_pid"`
+	Serial string `json:"serial,omitempty"`
 }
 
 type PolicyUpdate struct {

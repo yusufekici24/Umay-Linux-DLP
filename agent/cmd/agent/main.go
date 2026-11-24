@@ -399,6 +399,12 @@ func startMonitors(
 			um.Start()
 			reg.set("usb", "ok")
 		}
+		// USB ortamına yazma engeli (fanotify); yalnızca politika usb_write=block iken etkin.
+		if fb, err := monitor.NewFanotifyBlocker(eng); err != nil {
+			log.Warn().Err(err).Msg("fanotify yazma engeli kullanılamıyor (CAP_SYS_ADMIN/çekirdek?)")
+		} else {
+			fb.Start()
+		}
 	} else {
 		reg.set("usb", "disabled")
 	}

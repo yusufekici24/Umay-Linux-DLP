@@ -218,6 +218,7 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "scheduled_report_recipients", Value: ""},
 
 		{Key: "data_masking_enabled", Value: "true"},
+		{Key: "usb_control", Value: `{"mode":"off","allowlist":[]}`},
 		{Key: "server_external_ip", Value: ""},
 		{Key: "server_agent_port", Value: "8443"},
 		{Key: "server_admin_port", Value: "9443"},

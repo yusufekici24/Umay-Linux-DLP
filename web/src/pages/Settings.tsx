@@ -40,6 +40,60 @@ function SettingRow({ label, settingKey, value, onChange, type = 'text', hint }:
   )
 }
 
+type UsbAllow = { vid_pid: string; serial?: string }
+type UsbControl = { mode: string; allowlist: UsbAllow[]; usb_write?: string; fanotify_fail?: string }
+
+function parseUsbControl(v: string | undefined): UsbControl {
+  try {
+    const c = JSON.parse(v || '')
+    return { mode: 'off', allowlist: [], ...c }
+  } catch {
+    return { mode: 'off', allowlist: [] }
+  }
+}
+
+function UsbControlEditor({ value, onChange }: { value: string | undefined; onChange: (k: string, v: string) => void }) {
+  const c = parseUsbControl(value)
+  const save = (n: UsbControl) => onChange('usb_control', JSON.stringify(n))
+  const sel = 'input text-xs'
+  return (
+    <div className="space-y-3">
+      <h2 className="text-sm font-semibold text-gray-300">USB Aygıt Denetimi</h2>
+      <p className="text-xs text-gray-500">
+        İzin listesinde olmayan USB depolama aygıtları: engelle (yetkisizleştir) veya salt okunur yap.
+        Liste satırı <span className="font-mono">vid:pid</span> (hex) ve isteğe bağlı seri no (tam eşleşme).
+      </p>
+      <select className={sel} value={c.mode} onChange={e => save({ ...c, mode: e.target.value })}>
+        <option value="off">Kapalı</option>
+        <option value="audit">Yalnızca denetim</option>
+        <option value="block_unlisted">Listede olmayanı engelle</option>
+        <option value="readonly_unlisted">Listede olmayanı salt okunur yap</option>
+      </select>
+      {c.allowlist.map((e, i) => (
+        <div key={i} className="flex gap-2">
+          <input className="input text-xs font-mono" placeholder="0781:5581" value={e.vid_pid}
+            onChange={ev => save({ ...c, allowlist: c.allowlist.map((x, j) => j === i ? { ...x, vid_pid: ev.target.value } : x) })} />
+          <input className="input text-xs" placeholder="seri no (isteğe bağlı)" value={e.serial ?? ''}
+            onChange={ev => save({ ...c, allowlist: c.allowlist.map((x, j) => j === i ? { ...x, serial: ev.target.value } : x) })} />
+          <button className="text-xs text-red-400" onClick={() => save({ ...c, allowlist: c.allowlist.filter((_, j) => j !== i) })}>Sil</button>
+        </div>
+      ))}
+      <button className="text-xs text-blue-400" onClick={() => save({ ...c, allowlist: [...c.allowlist, { vid_pid: '' }] })}>+ Aygıt ekle</button>
+      <div className="flex items-center gap-2">
+        <label className="text-xs text-gray-400">Tüm USB ortamına yazma (fanotify)</label>
+        <select className={sel} value={c.usb_write ?? 'allow'} onChange={e => save({ ...c, usb_write: e.target.value })}>
+          <option value="allow">İzin ver</option>
+          <option value="block">Engelle (içerikten bağımsız)</option>
+        </select>
+        <select className={sel} value={c.fanotify_fail ?? 'open'} onChange={e => save({ ...c, fanotify_fail: e.target.value })}>
+          <option value="open">Belirsizse izin ver</option>
+          <option value="closed">Belirsizse reddet</option>
+        </select>
+      </div>
+    </div>
+  )
+}
+
 export default function Settings() {
   const qc = useQueryClient()
   const [section, setSection] = useState<Section>('general')
@@ -572,6 +626,9 @@ ENROLLMENT_TOKEN=<otomatik-dolu>`}
                 <SettingRow key={f.key} label={f.label} settingKey={f.key}
                   value={merged[f.key] ?? 'true'} onChange={set} type="toggle" hint={f.hint} />
               ))}
+
+              <hr className="border-gray-800" />
+              <UsbControlEditor value={merged.usb_control} onChange={set} />
 
               <hr className="border-gray-800" />
               <h2 className="text-sm font-semibold text-gray-300">Hassas Veri Maskeleme</h2>

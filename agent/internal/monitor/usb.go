@@ -19,6 +19,7 @@ type USBMonitor struct {
 	engine   *policy.Engine
 	reporter *reporter.Reporter
 	fd       int
+	enforcer usbEnforcer
 	stopCh   chan struct{}
 }
 
@@ -42,6 +43,7 @@ func NewUSBMonitor(eng *policy.Engine, rep *reporter.Reporter) (*USBMonitor, err
 		engine:   eng,
 		reporter: rep,
 		fd:       fd,
+		enforcer: newUSBEnforcer(),
 		stopCh:   make(chan struct{}),
 	}, nil
 }
@@ -121,6 +123,17 @@ func (m *USBMonitor) parseUdevEvent(data []byte) {
 		"id_vendor": kvs["ID_VENDOR"],
 		"id_model":  kvs["ID_MODEL"],
 		"id_serial": kvs["ID_SERIAL"],
+	}
+
+	if action == "add" && kvs["DEVNAME"] != "" {
+		if handleUSBControl(m.engine.USBControl(), m.enforcer, "/sys", "/dev/"+kvs["DEVNAME"], kvs["DEVPATH"], details) &&
+			details["usb_enforcement"] != "" {
+			m.reporter.Send(apitypes.Event{
+				Type: apitypes.EventUSBConnect, Severity: apitypes.SeverityCritical,
+				Details: details, Timestamp: time.Now().UTC(),
+			})
+			return
+		}
 	}
 
 	content := fmt.Sprintf("%s %s %s", kvs["DEVNAME"], kvs["ID_VENDOR"], kvs["ID_MODEL"])
