@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ShieldCheck, Plus, Trash2, Users, Lock, Check, X, Save, AlertCircle,
@@ -24,9 +24,12 @@ export default function RoleManager() {
   const adminOnly = data?.admin_only_screens ?? []
   const current: RBACRole | undefined = roles.find(r => r.name === selected)
 
-  useEffect(() => {
+  // Seçim değişince taslağı sıfırla (render sırasında ayarlama; efekt gerektirmez)
+  const [prevSelected, setPrevSelected] = useState(selected)
+  if (prevSelected !== selected) {
+    setPrevSelected(selected)
     if (current) { setDraftScreens(current.screens); setDraftDesc(current.description) }
-  }, [selected]) 
+  }
 
   const flash = (ok: boolean, text: string) => { setMsg({ ok, text }); setTimeout(() => setMsg(null), 4000) }
 
@@ -49,7 +52,7 @@ export default function RoleManager() {
   function toggleScreen(key: string) {
     setDraftScreens(prev => {
       const cur = new Set(prev ?? current?.screens ?? [])
-      cur.has(key) ? cur.delete(key) : cur.add(key)
+      if (cur.has(key)) cur.delete(key); else cur.add(key)
       return [...cur]
     })
   }

@@ -261,11 +261,11 @@ func (h *AgentRemoteHandler) QuarantineList(w http.ResponseWriter, r *http.Reque
 		Order("timestamp DESC").Limit(500).Find(&events)
 
 	type item struct {
-		QuarantineID string    `json:"quarantine_id"`
-		OriginalPath string    `json:"original_path"`
-		MatchTypes   string    `json:"match_types"`
-		RuleID       string    `json:"rule_id"`
-		EventType    string    `json:"event_type"`
+		QuarantineID  string    `json:"quarantine_id"`
+		OriginalPath  string    `json:"original_path"`
+		MatchTypes    string    `json:"match_types"`
+		RuleID        string    `json:"rule_id"`
+		EventType     string    `json:"event_type"`
 		QuarantinedAt time.Time `json:"quarantined_at"`
 	}
 	items := make([]item, 0, len(events))

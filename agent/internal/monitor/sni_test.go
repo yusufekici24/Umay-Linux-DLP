@@ -23,7 +23,7 @@ func buildClientHello(serverName string) []byte {
 	sni = append(sni, extData...)
 
 	body := make([]byte, 0, 128)
-	body = append(body, 0x03, 0x03)         // client_version
+	body = append(body, 0x03, 0x03)          // client_version
 	body = append(body, make([]byte, 32)...) // random
 	body = append(body, 0)                   // session_id len
 	body = append(body, 0, 2, 0x13, 0x01)    // cipher_suites: 1 adet
@@ -60,16 +60,16 @@ func TestParseSNI(t *testing.T) {
 
 func TestClassifyDomain(t *testing.T) {
 	cases := map[string]string{
-		"drive.google.com":        "cloud_storage",
-		"www.dropbox.com":         "cloud_storage",
-		"content.dropboxapi.com":  "cloud_storage",
-		"wetransfer.com":          "file_transfer",
-		"chatgpt.com":             "generative_ai",
-		"claude.ai":               "generative_ai",
-		"gist.github.com":         "code_hosting",
-		"cdn.pastebin.com":        "paste_site",
-		"intranet.example.local":  "",
-		"tenant.sharepoint.com":   "cloud_storage",
+		"drive.google.com":                "cloud_storage",
+		"www.dropbox.com":                 "cloud_storage",
+		"content.dropboxapi.com":          "cloud_storage",
+		"wetransfer.com":                  "file_transfer",
+		"chatgpt.com":                     "generative_ai",
+		"claude.ai":                       "generative_ai",
+		"gist.github.com":                 "code_hosting",
+		"cdn.pastebin.com":                "paste_site",
+		"intranet.example.local":          "",
+		"tenant.sharepoint.com":           "cloud_storage",
 		"myaccount.blob.core.windows.net": "cloud_storage",
 	}
 	for domain, want := range cases {

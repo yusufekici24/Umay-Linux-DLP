@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, BookOpen, ToggleLeft, ToggleRight, Pencil, Trash2, Globe, Boxes, Monitor, FolderX, AppWindow, X, AlertCircle, Sparkles, ShieldCheck, CreditCard, Code, FileWarning, Usb } from 'lucide-react'
-import { policiesAPI, agentsAPI, groupsAPI, type Policy, type PolicyRule, type Agent, type AgentGroup } from '../api/client'
+import { policiesAPI, agentsAPI, groupsAPI, type Policy, type PolicyRule, type Agent, type AgentGroup, type PolicyExclusion } from '../api/client'
 import RuleBuilder from '../components/RuleBuilder'
 import { pathToExclusion, POLICY_TEMPLATES, type PolicyTemplate } from '../lib/policyBlocks'
 
@@ -56,12 +56,6 @@ const ACTION_COLORS: Record<string, string> = {
   justify: 'bg-purple-900/40 text-purple-400 border-purple-800',
 }
 
-export interface PolicyExclusion {
-  type: 'path' | 'pattern' | 'process'
-  value: string
-  label?: string
-}
-
 function newRule(): PolicyRule {
   return { id: crypto.randomUUID(), type: 'file_transfer', pattern: '', action: 'alert', builder: { blocks: [] } }
 }
@@ -71,7 +65,7 @@ const PATH_PLACEHOLDER = '/home/*/.local  veya  /var/cache'
 
 export default function Policies() {
   const qc = useQueryClient()
-  const [editing, setEditing] = useState<Partial<Policy & { exclusions: PolicyExclusion[] }> | null>(null)
+  const [editing, setEditing] = useState<Partial<Policy> | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [showTemplates, setShowTemplates] = useState(false)
   const [scope, setScope]       = useState<ScopeType>('global')
@@ -98,12 +92,12 @@ export default function Policies() {
     return (e as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Kaydedilemedi. Bağlantıyı kontrol edin.'
   }
   const create = useMutation({
-    mutationFn: (p: any) => policiesAPI.create(p),
+    mutationFn: (p: Partial<Policy>) => policiesAPI.create(p),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['policies'] }); closeForm() },
     onError: (e) => setFormError(mutationError(e)),
   })
   const update = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: any }) => policiesAPI.update(id, data),
+    mutationFn: ({ id, data }: { id: number; data: Partial<Policy> }) => policiesAPI.update(id, data),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['policies'] }); closeForm() },
     onError: (e) => setFormError(mutationError(e)),
   })
@@ -125,7 +119,7 @@ export default function Policies() {
     setEditing({
       ...p,
       rules: Array.isArray(p.rules) ? [...p.rules] : [],
-      exclusions: Array.isArray((p as any).exclusions) ? [...(p as any).exclusions] : [],
+      exclusions: Array.isArray(p.exclusions) ? [...p.exclusions] : [],
     })
     setScope(p.agent_id ? 'agent' : p.group_id ? 'group' : 'global')
     setShowForm(true)
@@ -145,11 +139,11 @@ export default function Policies() {
       setFormError('Lütfen bir politika adı girin.')
       return
     }
-    if (scope === 'group' && !(editing as any).group_id) {
+    if (scope === 'group' && !editing.group_id) {
       setFormError('Lütfen bir grup seçin.')
       return
     }
-    if (scope === 'agent' && !(editing as any).agent_id) {
+    if (scope === 'agent' && !editing.agent_id) {
       setFormError('Lütfen bir ajan seçin.')
       return
     }
@@ -164,8 +158,8 @@ export default function Policies() {
       ...editing,
       rules,
       exclusions: editing.exclusions ?? [],
-      agent_id: scope === 'agent' ? ((editing as any).agent_id || null) : null,
-      group_id: scope === 'group' ? ((editing as any).group_id ?? null) : null,
+      agent_id: scope === 'agent' ? (editing.agent_id || null) : null,
+      group_id: scope === 'group' ? (editing.group_id ?? null) : null,
     }
     if (editing.id) {
       update.mutate({ id: editing.id as number, data: payload })
@@ -178,17 +172,17 @@ export default function Policies() {
     const v = input.trim()
     if (!v) return
     const exc = pathToExclusion(v)
-    setEditing(e => ({ ...e!, exclusions: [...((e as any)?.exclusions ?? []), exc] }))
+    setEditing(e => ({ ...e!, exclusions: [...(e?.exclusions ?? []), exc] }))
     setExcDraft('')
   }
   function addProcessExclusion(input: string) {
     const v = input.trim()
     if (!v) return
-    setEditing(e => ({ ...e!, exclusions: [...((e as any)?.exclusions ?? []), { type: 'process', value: v, label: v }] }))
+    setEditing(e => ({ ...e!, exclusions: [...(e?.exclusions ?? []), { type: 'process', value: v, label: v }] }))
     setProcDraft('')
   }
   function removeExclusion(idx: number) {
-    setEditing(e => ({ ...e!, exclusions: ((e as any)?.exclusions ?? []).filter((_: any, j: number) => j !== idx) }))
+    setEditing(e => ({ ...e!, exclusions: (e?.exclusions ?? []).filter((_, j) => j !== idx) }))
   }
 
   const globalPolicies = data.filter(p => !p.agent_id && !p.group_id)
@@ -313,7 +307,7 @@ export default function Policies() {
                     <button
                       key={opt.key}
                       type="button"
-                      onClick={() => { setScope(opt.key); setEditing({ ...editing, agent_id: undefined, group_id: undefined } as any) }}
+                      onClick={() => { setScope(opt.key); setEditing({ ...editing, agent_id: undefined, group_id: undefined }) }}
                       className={`flex flex-col items-center gap-1 px-2 py-2.5 rounded-lg border text-xs transition-all ${
                         scope === opt.key
                           ? 'border-blue-500/50 bg-blue-500/10 text-blue-300'
@@ -328,8 +322,8 @@ export default function Policies() {
                 </div>
                 {scope === 'group' && (
                   <select
-                    value={(editing as any).group_id ?? ''}
-                    onChange={e => setEditing({ ...editing, group_id: e.target.value ? Number(e.target.value) : undefined } as any)}
+                    value={editing.group_id ?? ''}
+                    onChange={e => setEditing({ ...editing, group_id: e.target.value ? Number(e.target.value) : undefined })}
                     className="select w-full"
                   >
                     <option value="">— Grup seçin —</option>
@@ -338,8 +332,8 @@ export default function Policies() {
                 )}
                 {scope === 'agent' && (
                   <select
-                    value={(editing as any).agent_id ?? ''}
-                    onChange={e => setEditing({ ...editing, agent_id: e.target.value || undefined } as any)}
+                    value={editing.agent_id ?? ''}
+                    onChange={e => setEditing({ ...editing, agent_id: e.target.value || undefined })}
                     className="select w-full"
                   >
                     <option value="">— Ajan seçin —</option>
@@ -383,7 +377,7 @@ export default function Policies() {
 
               {}
               {(() => {
-                const exclusions: PolicyExclusion[] = (editing as any).exclusions ?? []
+                const exclusions: PolicyExclusion[] = editing.exclusions ?? []
                 return (
                   <div className="rounded-xl p-4" style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}>
                     <div className="flex items-center gap-2 mb-1">
@@ -483,7 +477,7 @@ function PolicyCard({ p, onEdit, onToggle, onDelete, scopeLabel }: {
   onDelete: (p: Policy) => void
   scopeLabel: string
 }) {
-  const exclusions: PolicyExclusion[] = Array.isArray((p as any).exclusions) ? (p as any).exclusions : []
+  const exclusions: PolicyExclusion[] = Array.isArray(p.exclusions) ? p.exclusions : []
   const scopeStyle = p.agent_id
     ? 'bg-blue-500/10 text-blue-400 border-blue-500/25'
     : p.group_id

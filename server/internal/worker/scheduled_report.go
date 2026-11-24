@@ -14,10 +14,11 @@ import (
 
 // Zamanlanmış rapor worker'ı: app_settings'teki scheduled_report_* ayarlarına
 // göre periyodik özet raporu e-posta ile gönderir. Ayarlar:
-//   scheduled_report_enabled   = true|false
-//   scheduled_report_frequency = daily|weekly
-//   scheduled_report_hour      = 0-23 (UTC gönderim saati)
-//   scheduled_report_recipients= virgüllü e-posta listesi (boşsa alert alıcıları)
+//
+//	scheduled_report_enabled   = true|false
+//	scheduled_report_frequency = daily|weekly
+//	scheduled_report_hour      = 0-23 (UTC gönderim saati)
+//	scheduled_report_recipients= virgüllü e-posta listesi (boşsa alert alıcıları)
 type ScheduledReportWorker struct {
 	db       *gorm.DB
 	notifier *notify.Notifier

@@ -4,16 +4,16 @@ import "testing"
 
 func TestIsMediaPath(t *testing.T) {
 	cases := map[string]bool{
-		"/media":                        true,
-		"/media/user/USB":               true,
-		"/run/media":                    true,
+		"/media":                           true,
+		"/media/user/USB":                  true,
+		"/run/media":                       true,
 		"/run/media/ekici/KINGSTON/x.docx": true,
-		"/mnt":                          true,
-		"/mnt/backup/report.pdf":        true,
-		"/run":                          false,
-		"/run/user/1000/foo":           false,
-		"/mntx/data":                    false,
-		"/home/ekici/media/notreal":     false,
+		"/mnt":                             true,
+		"/mnt/backup/report.pdf":           true,
+		"/run":                             false,
+		"/run/user/1000/foo":               false,
+		"/mntx/data":                       false,
+		"/home/ekici/media/notreal":        false,
 	}
 	for path, want := range cases {
 		if got := isMediaPath(path); got != want {

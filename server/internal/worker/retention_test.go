@@ -10,7 +10,7 @@ func TestClampRetentionDays(t *testing.T) {
 		{"365", 365},
 		{"30", 30},
 		{"7", 7},
-		{"3", retentionMinDays},   // alt sınırın altı → min
+		{"3", retentionMinDays}, // alt sınırın altı → min
 		{"0", retentionDefaultDays},
 		{"-5", retentionDefaultDays},
 		{"", retentionDefaultDays},
