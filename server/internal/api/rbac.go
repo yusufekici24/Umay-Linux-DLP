@@ -52,6 +52,9 @@ func NewRBACHandler(db *gorm.DB) *RBACHandler {
 	return &RBACHandler{db: db}
 }
 
+// ScreensForRole auth.RequirePermission için rolün ekranlarını döndürür.
+func (h *RBACHandler) ScreensForRole(role string) []string { return h.screensForRole(role) }
+
 func (h *RBACHandler) screensForRole(role string) []string {
 	if role == "admin" {
 		out := append([]string{}, managedScreenKeys()...)

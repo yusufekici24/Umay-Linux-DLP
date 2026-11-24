@@ -261,7 +261,12 @@ func main() {
 	}
 	agentPackageHandler := api.NewAgentPackageHandler(gormDB, agentDebPath)
 
-	jwtMiddleware := auth.RequireJWT(jwtMgr)
+	// JWT + rota bazlı izin (auth.Rules, fail-closed): jwtMiddleware ile sarılan
+	// her rota Rules'ta tanımlı olmak zorundadır.
+	requirePerm := auth.RequirePermission(rbacHandler.ScreensForRole)
+	jwtMiddleware := func(next http.Handler) http.Handler {
+		return auth.RequireJWT(jwtMgr)(requirePerm(next))
+	}
 	requireAdmin := auth.RequireRole("admin")
 	loginRateLimiter := auth.LoginRateLimiter(redisClient, nil)
 
@@ -375,7 +380,7 @@ func main() {
 
 	adminMux.Handle("GET /api/v1/events", jwtMiddleware(http.HandlerFunc(eventHandler.List)))
 	// SSE canlı olay akışı (EventSource → query token kabul eder)
-	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(http.HandlerFunc(eventBroker.Stream)))
+	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(requirePerm(http.HandlerFunc(eventBroker.Stream))))
 	adminMux.Handle("GET /api/v1/events/dead-letter", jwtMiddleware(http.HandlerFunc(eventHandler.DeadLetterStatus)))
 	adminMux.Handle("POST /api/v1/events/dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.DeadLetterRequeue))))
 	adminMux.Handle("POST /api/v1/events/index-dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.IndexDeadLetterRequeue))))

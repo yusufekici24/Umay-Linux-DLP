@@ -20,6 +20,10 @@ api.interceptors.response.use(
       localStorage.removeItem('dlp_token')
       window.location.href = '/login'
     }
+    // Yetkisiz mutasyonda kullanıcıya sessiz kalma: sunucu mesajını göster.
+    if (err.response?.status === 403 && err.config?.method !== 'get') {
+      window.alert(err.response?.data?.message ?? 'Bu işlem için yetkiniz yok')
+    }
     return Promise.reject(err)
   },
 )
