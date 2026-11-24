@@ -65,6 +65,8 @@ topolojilerini, bileşenleri, portları ve veri akışını tanımlar.
 ```
 
 `scripts/install-server.sh` ile kurulan klasik senaryo. Her şey localhost.
+Betik yeniden çalıştırıldığında mevcut veritabanı ve sertifikaları korur; yalnızca açık
+`--fresh` (+ onay / `--yes-i-know`) bunları siler.
 
 ### 3.2 İki Node — app + 1 worker
 

@@ -11,6 +11,30 @@ ok()    { echo -e "${GREEN}[✓]${NC} $*"; }
 
 [ "$(id -u)" != "0" ] && error "Root yetkisi gerekli: sudo bash install-server.sh"
 
+# Bayraklar:
+#   --fresh        Mevcut veritabanını (linuxdlp) ve kullanıcıyı (dlp) SİLER; sertifikaları
+#                  ve config.env'i yeniden üretir. Varsayılan DEĞİLDİR.
+#   --yes-i-know   --fresh için etkileşimsiz onay (terminal yoksa zorunlu).
+# Bayraksız çalıştırma mevcut veri/CA/config.env'i korur (güncelleme/yeniden kurulum).
+FRESH=0; YES_I_KNOW=0
+for _arg in "$@"; do
+    case "$_arg" in
+        --fresh)      FRESH=1 ;;
+        --yes-i-know) YES_I_KNOW=1 ;;
+        -h|--help)    sed -n '/^# Bayraklar:/,/^# Bayraksız/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *)            error "Bilinmeyen bayrak: $_arg (--fresh, --yes-i-know)" ;;
+    esac
+done
+
+if [ "$FRESH" = 1 ]; then
+    warn "--fresh: 'linuxdlp' veritabanı ve 'dlp' kullanıcısı SİLİNECEK; tüm olay/politika verisi kaybolur."
+    if [ "$YES_I_KNOW" != 1 ]; then
+        [ -t 0 ] || error "--fresh etkileşimsiz ortamda --yes-i-know gerektirir"
+        read -r -p "Onaylamak için 'linuxdlp' yazın: " _confirm
+        [ "$_confirm" = "linuxdlp" ] || error "Onay verilmedi, iptal edildi"
+    fi
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARY="${SCRIPT_DIR}/dlp-server"
 CONF_DIR="/etc/dlp-server"
@@ -44,8 +68,20 @@ ok "Sistem bağımlılıkları kuruldu"
 log "Güvenli random şifreler üretiliyor..."
 rand_pass() { openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24; }
 
-DB_PASSWORD=$(rand_pass)
-REDIS_PASSWORD=$(rand_pass)
+# Mevcut config.env varsa (ve --fresh değilse) DB/Redis parolaları ve dosyanın kendisi korunur:
+# yeni parola üretmek mevcut PostgreSQL/Redis ile uyumsuzluk yaratırdı.
+KEEP_ENV=0
+[ "$FRESH" = 0 ] && [ -f "$ENV_FILE" ] && KEEP_ENV=1
+env_get() { grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true; }
+
+DB_PASSWORD=""; REDIS_PASSWORD=""
+if [ "$KEEP_ENV" = 1 ]; then
+    DB_PASSWORD=$(env_get DB_PASSWORD)
+    REDIS_PASSWORD=$(env_get REDIS_PASSWORD)
+    info "Mevcut config.env bulundu: DB/Redis parolaları ve ayarlar korunuyor"
+fi
+[ -n "$DB_PASSWORD" ] || DB_PASSWORD=$(rand_pass)
+[ -n "$REDIS_PASSWORD" ] || REDIS_PASSWORD=$(rand_pass)
 OPENSEARCH_ADMIN_PASS=$(rand_pass)
 
 ok "Şifreler üretildi"
@@ -62,19 +98,44 @@ log "PostgreSQL yapılandırılıyor..."
 systemctl start postgresql
 systemctl enable postgresql
 
-sudo -u postgres psql -c "DROP DATABASE IF EXISTS linuxdlp;" 2>/dev/null || true
-sudo -u postgres psql -c "DROP USER IF EXISTS dlp;" 2>/dev/null || true
-sudo -u postgres psql -c "CREATE USER dlp WITH PASSWORD '$DB_PASSWORD';"
-sudo -u postgres psql -c "CREATE DATABASE linuxdlp OWNER dlp;"
-sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE linuxdlp TO dlp;"
+pg() { sudo -u postgres psql -v ON_ERROR_STOP=1 -tA "$@"; }
+if [ "$FRESH" = 1 ]; then
+    warn "--fresh: veritabanı ve kullanıcı siliniyor"
+    pg -c "DROP DATABASE IF EXISTS linuxdlp;"
+    pg -c "DROP USER IF EXISTS dlp;"
+fi
+# Parola komut satırına (ps) değil stdin'e verilir. Rol varsa yalnızca parola eşitlenir.
+if [ "$(pg -c "SELECT 1 FROM pg_roles WHERE rolname='dlp'")" = "1" ]; then
+    echo "ALTER USER dlp WITH PASSWORD '$DB_PASSWORD';" | pg >/dev/null
+    info "Mevcut 'dlp' kullanıcısı korundu (parola config.env ile eşitlendi)"
+else
+    echo "CREATE USER dlp WITH PASSWORD '$DB_PASSWORD';" | pg >/dev/null
+fi
+if [ "$(pg -c "SELECT 1 FROM pg_database WHERE datname='linuxdlp'")" = "1" ]; then
+    info "Mevcut 'linuxdlp' veritabanı korundu"
+else
+    pg -c "CREATE DATABASE linuxdlp OWNER dlp;"
+fi
+pg -c "GRANT ALL PRIVILEGES ON DATABASE linuxdlp TO dlp;"
 ok "PostgreSQL hazır (kullanıcı: dlp)"
 
 log "Redis yapılandırılıyor..."
 REDIS_CONF="/etc/redis/redis.conf"
+# redis_set <anahtar> <değer>: varsa (yorum satırı olmayan) satırı değiştirir, yoksa ekler.
+redis_set() {
+    if grep -qE "^[[:space:]]*$1[[:space:]]" "$REDIS_CONF"; then
+        sed -i -E "s|^[[:space:]]*$1[[:space:]].*|$1 $2|" "$REDIS_CONF"
+    else
+        echo "$1 $2" >> "$REDIS_CONF"
+    fi
+}
 if [ -f "$REDIS_CONF" ]; then
-    sed -i '/requirepass/d' "$REDIS_CONF"
-    echo "requirepass $REDIS_PASSWORD" >> "$REDIS_CONF"
-    sed -i "s/^bind .*/bind 127.0.0.1 ::1/" "$REDIS_CONF" 2>/dev/null || true
+    redis_set requirepass "$REDIS_PASSWORD"
+    redis_set bind "127.0.0.1 ::1"
+    # Kalıcılık (AOF) + bellek dolunca anahtar silme yok: kuyruk/oturum verisi sessizce kaybolmasın.
+    redis_set appendonly yes
+    redis_set appendfsync everysec
+    redis_set maxmemory-policy noeviction
 fi
 systemctl restart redis-server
 systemctl enable redis-server
@@ -88,16 +149,19 @@ else
 log "OpenSearch kuruluyor (${OPENSEARCH_VERSION})..."
 
 if ! command -v opensearch >/dev/null 2>&1 && [ ! -d "/usr/share/opensearch" ]; then
-    curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp \
-        | gpg --batch --yes --dearmor \
-        -o /usr/share/keyrings/opensearch-keyring.gpg 2>/dev/null || true
+    # Depo imzası apt tarafından doğrulanır (trusted=yes YOK); anahtar alınamazsa depo eklenmez.
+    if curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp \
+        | gpg --batch --yes --dearmor -o /usr/share/keyrings/opensearch-keyring.gpg; then
+        chmod 644 /usr/share/keyrings/opensearch-keyring.gpg
+        echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" \
+            > /etc/apt/sources.list.d/opensearch.list
 
-    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg trusted=yes] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" \
-        > /etc/apt/sources.list.d/opensearch.list
-
-    export OPENSEARCH_INITIAL_ADMIN_PASSWORD="$OPENSEARCH_ADMIN_PASS"
-    apt-get update -qq 2>/dev/null || true
-    apt-get install -y -qq opensearch 2>/dev/null || warn "OpenSearch apt kurulumu başarısız, manuel devam"
+        export OPENSEARCH_INITIAL_ADMIN_PASSWORD="$OPENSEARCH_ADMIN_PASS"
+        apt-get update -qq 2>/dev/null || true
+        apt-get install -y -qq opensearch 2>/dev/null || warn "OpenSearch apt kurulumu başarısız, manuel devam"
+    else
+        warn "OpenSearch GPG anahtarı indirilemedi; depo eklenmedi, OpenSearch'i manuel kurun"
+    fi
 fi
 
 OPENSEARCH_CONF="/etc/opensearch/opensearch.yml"
@@ -120,11 +184,28 @@ log "CA ve TLS sertifikaları oluşturuluyor..."
 HOSTNAME=$(hostname -f 2>/dev/null || hostname)
 SERVER_IP=$(hostname -I | awk '{print $1}')
 
-openssl genrsa -out "$CERT_DIR/ca.key" 4096 2>/dev/null
-openssl req -new -x509 -days 3650 -key "$CERT_DIR/ca.key" -out "$CERT_DIR/ca.crt" \
-    -subj "/CN=LinuxDLP-CA/O=LinuxDLP/C=TR" 2>/dev/null
-ok "CA sertifikası oluşturuldu"
+# Mevcut CA/JWT anahtarları korunur (yeniden üretmek kayıtlı tüm ajanları ve oturumları bozar).
+# Sunucu sertifikası yoksa veya 30 gün içinde dolacaksa yenilenir (CA aynı kaldığından zararsız).
+need_file() { [ "$FRESH" = 1 ] || [ ! -f "$1" ]; }
+SRV_CRT_OK=0
+if ! need_file "$CERT_DIR/server.crt" && ! need_file "$CERT_DIR/server.key" \
+   && openssl x509 -checkend 2592000 -noout -in "$CERT_DIR/server.crt" >/dev/null 2>&1; then
+    SRV_CRT_OK=1
+fi
 
+if need_file "$CERT_DIR/ca.crt" || need_file "$CERT_DIR/ca.key"; then
+    openssl genrsa -out "$CERT_DIR/ca.key" 4096 2>/dev/null
+    openssl req -new -x509 -days 3650 -key "$CERT_DIR/ca.key" -out "$CERT_DIR/ca.crt" \
+        -subj "/CN=LinuxDLP-CA/O=LinuxDLP/C=TR" 2>/dev/null
+    ok "CA sertifikası oluşturuldu"
+    SRV_CRT_OK=0
+else
+    info "Mevcut CA korunuyor"
+fi
+
+if [ "$SRV_CRT_OK" = 1 ]; then
+    info "Mevcut sunucu sertifikası geçerli, korunuyor"
+else
 openssl genrsa -out "$CERT_DIR/server.key" 2048 2>/dev/null
 
 cat > /tmp/dlp-san.cnf << EOF
@@ -157,13 +238,18 @@ openssl x509 -req -days 365 \
     -out "$CERT_DIR/server.crt" 2>/dev/null
 rm -f /tmp/dlp-san.cnf /tmp/dlp-server.csr
 ok "Server TLS sertifikası oluşturuldu (SAN: $HOSTNAME, $SERVER_IP)"
+fi
 
-openssl genrsa 2048 2>/dev/null \
-    | openssl rsa -traditional -out "$CERT_DIR/jwt_private.pem" 2>/dev/null \
-    || openssl genrsa -out "$CERT_DIR/jwt_private.pem" 2048 2>/dev/null
-openssl rsa -in "$CERT_DIR/jwt_private.pem" \
-    -pubout -out "$CERT_DIR/jwt_public.pem" 2>/dev/null
-ok "JWT RSA anahtarları oluşturuldu"
+if need_file "$CERT_DIR/jwt_private.pem" || need_file "$CERT_DIR/jwt_public.pem"; then
+    openssl genrsa 2048 2>/dev/null \
+        | openssl rsa -traditional -out "$CERT_DIR/jwt_private.pem" 2>/dev/null \
+        || openssl genrsa -out "$CERT_DIR/jwt_private.pem" 2048 2>/dev/null
+    openssl rsa -in "$CERT_DIR/jwt_private.pem" \
+        -pubout -out "$CERT_DIR/jwt_public.pem" 2>/dev/null
+    ok "JWT RSA anahtarları oluşturuldu"
+else
+    info "Mevcut JWT anahtarları korunuyor"
+fi
 
 # Sır şifreleme master anahtarı (AES-256-GCM) — DB'deki SMTP/LDAP/Kerberos
 # parolalarını at-rest şifreler. DATA_DIR'de tutulur (servis buraya yazabilir).
@@ -179,6 +265,10 @@ chmod 600 "$SECRET_KEY_FILE"
 
 log "Yapılandırma dosyası oluşturuluyor..."
 
+if [ "$KEEP_ENV" = 1 ]; then
+    info "Mevcut config.env değiştirilmedi: $ENV_FILE"
+    [ -z "${OPENSEARCH_URL_OVERRIDE:-}" ] || warn "config.env korunduğu için OpenSearch override'ları uygulanmadı (--fresh veya elle düzenleyin)"
+else
 cat > "$ENV_FILE" << EOF
 # LinuxDLP Server — Otomatik oluşturuldu: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 # /etc/dlp-server/config.env
@@ -233,6 +323,7 @@ SYSLOG_NETWORK=udp
 SYSLOG_ADDRESS=localhost:514
 EOF
 
+fi
 ok "config.env hazır: $ENV_FILE"
 
 if [ -f "$BINARY" ]; then

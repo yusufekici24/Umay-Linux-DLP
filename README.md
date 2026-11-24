@@ -138,6 +138,12 @@ sudo systemctl status dlp-server
 # İlk açılışta admin kullanıcı adı + şifre konsola/journald'a tek seferlik yazılır.
 ```
 
+`install-server.sh` **yeniden çalıştırmaya güvenlidir**: mevcut `linuxdlp` veritabanı ve
+`dlp` kullanıcısı, CA/JWT anahtarları ve `/etc/dlp-server/config.env` korunur (güncelleme
+yolu veriyi silmez; `deploy-server.sh` de asla `--fresh` geçirmez). Veritabanını ve
+sertifikaları **sıfırdan** kurmak için yalnızca bilerek `--fresh` kullanın: veritabanını siler,
+terminalde `linuxdlp` yazarak onay ister; etkileşimsiz ortamda `--fresh --yes-i-know` gerekir.
+
 Yönetim paneli: `https://<sunucu>:9443` — lisans anahtarı **Ayarlar → Lisans**
 ekranından yüklenir (lisanssız demo mod: en fazla 3 ajan).
 
@@ -149,7 +155,7 @@ ve [Dağıtım Topolojisi](docs/TOPOLOGY.md).
 ```bash
 # 1) Sunucu IP + enrollment token'ı setup.conf'a yaz
 sudo cp /etc/dlp-agent/setup.conf.example /etc/dlp-agent/setup.conf
-sudo nano /etc/dlp-agent/setup.conf      # SERVER_IP, ENROLLMENT_TOKEN
+sudo nano /etc/dlp-agent/setup.conf      # SERVER_IP, ENROLLMENT_TOKEN (dosya 0600 root; token içerir)
 
 # 2) Paketi kur — postinst otomatik enroll eder, sertifika alır, servisi başlatır
 sudo dpkg -i dlp-agent_<sürüm>_amd64.deb
