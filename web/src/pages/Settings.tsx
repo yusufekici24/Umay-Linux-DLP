@@ -354,6 +354,8 @@ ENROLLMENT_TOKEN=<otomatik-dolu>`}
               <h2 className="text-sm font-semibold text-gray-300">Genel Ayarlar</h2>
               <SettingRow label="Heartbeat Aralığı (sn)" settingKey="agent_heartbeat_interval_sec" value={merged.agent_heartbeat_interval_sec ?? '60'} onChange={set} type="number" hint="60" />
               <SettingRow label="Oturum Zaman Aşımı (dk)" settingKey="session_timeout_min" value={merged.session_timeout_min ?? '60'} onChange={set} type="number" />
+              <SettingRow label="Parola Asgari Uzunluğu" settingKey="password_min_length" value={merged.password_min_length ?? '12'} onChange={set} type="number" hint="12 (8-72); yalnızca yeni/değişen parolalar" />
+              <SettingRow label="Admin için MFA Zorunlu" settingKey="mfa_required_for_admin" value={merged.mfa_required_for_admin ?? 'false'} onChange={set} type="toggle" />
               <SettingRow label="Sayfa Başı Olay" settingKey="max_events_per_page" value={merged.max_events_per_page ?? '100'} onChange={set} type="number" />
               <SettingRow label="Agent Log Buffer (MB)" settingKey="agent_log_buffer_mb" value={merged.agent_log_buffer_mb ?? '1024'} onChange={set} type="number" hint="Varsayılan 1024 MB (1 GB)" />
             </>

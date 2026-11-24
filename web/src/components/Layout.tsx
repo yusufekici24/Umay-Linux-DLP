@@ -92,12 +92,12 @@ export default function Layout({ children }: { children: ReactNode }) {
                  style={{ background: 'linear-gradient(135deg, #3b82f6, #1d4ed8)' }}>
               {(localStorage.getItem('dlp_user') ?? role ?? 'U')[0]}
             </div>
-            <div className="flex-1 min-w-0">
+            <Link to="/profile" className="flex-1 min-w-0" title="Profil ve güvenlik">
               <div className="text-xs font-semibold text-gray-200 truncate">
                 {localStorage.getItem('dlp_user') ?? 'Kullanıcı'}
               </div>
               <div className="text-[11px] text-gray-500 capitalize">{role}</div>
-            </div>
+            </Link>
             <button onClick={logout} className="btn-icon hover:!text-red-400" title="Çıkış">
               <LogOut className="w-4 h-4" />
             </button>

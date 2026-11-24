@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/linuxdlp/server/internal/auth"
 	"github.com/linuxdlp/server/internal/db/models"
@@ -44,6 +45,7 @@ type userResponse struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	Active    bool   `json:"active"`
+	MFA       bool   `json:"mfa_enabled"`
 	CreatedAt string `json:"created_at"`
 }
 
@@ -75,8 +77,8 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "geçersiz kullanıcı adı (yalnızca harf, rakam, . _ - @)")
 		return
 	}
-	if len(req.Password) < 8 || len(req.Password) > 72 {
-		writeError(w, http.StatusBadRequest, "şifre 8-72 karakter olmalı")
+	if msg := checkPasswordPolicy(req.Password, req.Username, minPasswordLen(h.db)); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if req.Email != "" && !isValidEmail(req.Email) {
@@ -144,9 +146,11 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "geçersiz e-posta adresi")
 		return
 	}
-	if req.Password != "" && (len(req.Password) < 8 || len(req.Password) > 72) {
-		writeError(w, http.StatusBadRequest, "şifre 8-72 karakter olmalı")
-		return
+	if req.Password != "" {
+		if msg := checkPasswordPolicy(req.Password, user.Username, minPasswordLen(h.db)); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
 	}
 
 	updates := map[string]any{}
@@ -160,6 +164,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates["password_hash"] = string(hash)
+		updates["tokens_valid_after"] = time.Now().UTC() // eski oturumlar düşer
 	}
 	if h.isValidRole(req.Role) {
 
@@ -176,6 +181,9 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates["active"] = *req.Active
+		if !*req.Active {
+			updates["tokens_valid_after"] = time.Now().UTC()
+		}
 	}
 
 	h.db.Model(&user).Updates(updates)
@@ -185,6 +193,29 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		extractIP(r), "kullanıcı güncellendi: "+user.Username)
 
 	writeJSON(w, http.StatusOK, toUserResponse(user))
+}
+
+// MFAReset admin'in kullanıcı MFA'sını sıfırlamasıdır (cihaz kaybı); kullanıcının tüm oturumları düşer.
+func (h *UserHandler) MFAReset(w http.ResponseWriter, r *http.Request) {
+	caller := auth.GetClaims(r.Context())
+	var user models.AdminUser
+	id := r.PathValue("id")
+	if !isValidUUID(id) || h.db.First(&user, "id = ?", id).Error != nil {
+		writeError(w, http.StatusNotFound, "kullanıcı bulunamadı")
+		return
+	}
+	if user.Username == "admin" && caller.ActorID != user.ID {
+		writeError(w, http.StatusForbidden, "admin hesabı yalnızca kendisi tarafından güncellenebilir")
+		return
+	}
+	h.db.Model(&user).Updates(map[string]any{
+		"mfa_enabled": false, "mfa_secret": "", "mfa_last_step": 0, "mfa_recovery_codes": "",
+		"tokens_valid_after": time.Now().UTC(),
+	})
+	h.guard.Invalidate(user.ID)
+	writeAudit(h.db, "admin", caller.ActorID, "user.mfa_reset", "user", user.ID,
+		extractIP(r), "MFA sıfırlandı: "+user.Username)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +267,7 @@ func toUserResponse(u models.AdminUser) userResponse {
 		Email:     u.Email,
 		Role:      u.Role,
 		Active:    u.Active,
+		MFA:       u.MFAEnabled,
 		CreatedAt: u.CreatedAt.Format("2006-01-02T15:04:05Z"),
 	}
 }

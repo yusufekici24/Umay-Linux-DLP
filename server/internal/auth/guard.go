@@ -17,6 +17,8 @@ type kv interface {
 type UserState struct {
 	Role   string
 	Active bool
+	// TokensValidAfter: bundan önce üretilmiş token'lar reddedilir (parola/MFA sıfırlama, pasifleştirme).
+	TokensValidAfter time.Time
 }
 
 // ErrUserNotFound lookup'ın "kullanıcı yok" sonucu.
@@ -118,7 +120,7 @@ func (g *Guard) User(id string) (UserState, error) {
 	return st, nil
 }
 
-// Invalidate kullanıcı pasifleştirme/silme/rol değişikliğinde önbelleği temizler (nil-güvenli).
+// Invalidate kullanıcı pasifleştirme/silme/rol/tokens_valid_after değişikliğinde önbelleği temizler (nil-güvenli).
 func (g *Guard) Invalidate(id string) {
 	if g == nil {
 		return

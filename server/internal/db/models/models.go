@@ -148,6 +148,15 @@ type AdminUser struct {
 	LastLogin  *time.Time `json:"last_login"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+
+	// MFA (TOTP). MFASecret secret paketiyle şifrelidir; kurulum başlatılıp henüz
+	// doğrulanmadıysa MFAEnabled=false ile dolu olabilir. MFARecoveryCodes bcrypt özetlerinin JSON dizisi.
+	MFAEnabled       bool   `gorm:"not null;default:false" json:"mfa_enabled"`
+	MFASecret        string `json:"-"`
+	MFALastStep      int64  `gorm:"not null;default:0" json:"-"`
+	MFARecoveryCodes string `gorm:"type:text" json:"-"`
+	// TokensValidAfter: bu andan önce üretilmiş tüm token'lar geçersiz (parola/MFA sıfırlama, pasifleştirme).
+	TokensValidAfter *time.Time `json:"-"`
 }
 
 const (
