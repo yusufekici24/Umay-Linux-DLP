@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/linuxdlp/server/internal/auth"
@@ -30,6 +32,50 @@ func (h *SettingsHandler) WithKerberos(p *kerb.Provider) *SettingsHandler {
 
 var policyAffectingSettings = map[string]bool{
 	"data_masking_enabled": true,
+	"usb_control":          true,
+}
+
+var vidPIDRe = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$`)
+
+// validateUSBControl usb_control ayarının (JSON) şemasını doğrular. Ajan yanlış
+// biçimli ayarı yok sayar; burada panelden hatalı değer girişi engellenir.
+func validateUSBControl(v string) error {
+	var c struct {
+		Mode      string `json:"mode"`
+		Allowlist []struct {
+			VIDPID string `json:"vid_pid"`
+			Serial string `json:"serial"`
+		} `json:"allowlist"`
+		USBWrite     string `json:"usb_write"`
+		FanotifyFail string `json:"fanotify_fail"`
+		TimeoutMs    int    `json:"fanotify_timeout_ms"`
+	}
+	if err := json.Unmarshal([]byte(v), &c); err != nil {
+		return err
+	}
+	switch c.Mode {
+	case "off", "audit", "block_unlisted", "readonly_unlisted":
+	default:
+		return fmt.Errorf("geçersiz mode")
+	}
+	if len(c.Allowlist) > 500 {
+		return fmt.Errorf("izin listesi çok uzun")
+	}
+	for _, e := range c.Allowlist {
+		if !vidPIDRe.MatchString(e.VIDPID) || len(e.Serial) > 128 {
+			return fmt.Errorf("geçersiz vid_pid/serial: %q", e.VIDPID)
+		}
+	}
+	if c.USBWrite != "" && c.USBWrite != "allow" && c.USBWrite != "block" {
+		return fmt.Errorf("geçersiz usb_write")
+	}
+	if c.FanotifyFail != "" && c.FanotifyFail != "open" && c.FanotifyFail != "closed" {
+		return fmt.Errorf("geçersiz fanotify_fail")
+	}
+	if c.TimeoutMs < 0 || c.TimeoutMs > 5000 {
+		return fmt.Errorf("geçersiz fanotify_timeout_ms")
+	}
+	return nil
 }
 
 const settingMask = "********"
@@ -87,6 +133,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if len(key) > 128 || len(value) > 16384 {
 			writeError(w, http.StatusBadRequest, "ayar anahtarı veya değeri çok uzun: "+key)
 			return
+		}
+		if key == "usb_control" {
+			if err := validateUSBControl(value); err != nil {
+				writeError(w, http.StatusBadRequest, "usb_control geçersiz: "+err.Error())
+				return
+			}
 		}
 		// Hassas anahtarlar: maskeyi DB'ye yazma (mevcut sırrı koru), aksi halde
 		// düz metni AES-256-GCM ile şifreleyerek sakla.

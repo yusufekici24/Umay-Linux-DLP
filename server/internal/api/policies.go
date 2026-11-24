@@ -27,6 +27,9 @@ type agentPolicy struct {
 	// ulaşılamazsa ajan son bilinen (diske yazılmış) ayarı kullanır.
 	FeatureFlags map[string]bool `json:"feature_flags,omitempty"`
 
+	// USBControl USB aygıt denetimi (usb_control ayarı, doğrulanmış JSON).
+	USBControl json.RawMessage `json:"usb_control,omitempty"`
+
 	// Fingerprints korunan doküman parmak izleri. Boş liste de gönderilir
 	// (tümü silindiyse ajan yerel veritabanını temizlemeli) — bu yüzden
 	// omitempty YOK.
@@ -230,6 +233,11 @@ func (h *PolicyHandler) GetActive(w http.ResponseWriter, r *http.Request) {
 
 	merged.MaskSensitiveData = h.getBoolSetting("data_masking_enabled", true)
 	merged.FeatureFlags = featureFlagsFromSettings(h.db)
+	var usbSetting models.AppSetting
+	if err := h.db.Where("key = ?", "usb_control").First(&usbSetting).Error; err == nil &&
+		validateUSBControl(usbSetting.Value) == nil {
+		merged.USBControl = json.RawMessage(usbSetting.Value)
+	}
 	merged.Fingerprints = fingerprintEntriesForAgents(h.db)
 	if merged.Fingerprints == nil {
 		merged.Fingerprints = []map[string]any{}
