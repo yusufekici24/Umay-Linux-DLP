@@ -70,6 +70,9 @@ UMask=0077
 
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @swap @reboot @obsolete @cpu-emulation @debug
+# fanotify_init/fanotify_mark @privileged içinde; USB yazma engeli (usb_write=block) için
+# yalnızca bu ikisi geri açılır (sonraki olumlu atama listeye ekler).
+SystemCallFilter=fanotify_init fanotify_mark
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 
