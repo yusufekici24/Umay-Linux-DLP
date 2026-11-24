@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -154,12 +155,17 @@ func realMain() int {
 		log.Fatal().Err(err).Msg("mTLS istemcisi oluşturulamadı")
 	}
 
-	agentID, err := register(httpClient, cfg)
-	if err != nil {
-		log.Fatal().Err(err).Msg("sunucuya kayıt başarısız")
+	// Kayıt başarısız olsa bile (çevrimdışı açılış) izleme başlar: son bilinen
+	// kimlik ve diskteki politika kullanılır, kayıt arka planda yeniden denenir.
+	agentID, registered := initialRegister(
+		func() (string, error) { return register(httpClient, cfg) }, cfg.Agent.DataDir)
+	if registered {
+		log.Info().Str("agent_id", agentID).Msg("sunucuya kayıt başarılı")
+		auditLog.Info("sunucuya kayıt başarılı", map[string]string{"agent_id": agentID})
+	} else {
+		log.Warn().Msg("sunucuya kayıt başarısız, son bilinen politika ile çevrimdışı başlatılıyor; kayıt arka planda yeniden denenecek")
+		auditLog.Info("sunucuya kayıt başarısız, çevrimdışı başlatıldı", nil)
 	}
-	log.Info().Str("agent_id", agentID).Msg("sunucuya kayıt başarılı")
-	auditLog.Info("sunucuya kayıt başarılı", map[string]string{"agent_id": agentID})
 
 	policyCache := filepath.Join(cfg.Agent.DataDir, "policy.json")
 	// Cache, ajanın mTLS özel anahtarından türetilen anahtarla AES-256-GCM şifrelenir.
@@ -167,8 +173,10 @@ func realMain() int {
 
 	fingerprintDB := monitor.NewFingerprintDB(filepath.Join(cfg.Agent.DataDir, "fingerprints.json"))
 
-	if err := fetchPolicy(httpClient, cfg.Server.URL, agentID, policyEngine, features, fingerprintDB); err != nil {
-		log.Warn().Err(err).Msg("başlangıç politikası sunucudan alınamadı, son bilinen ayar kullanılıyor")
+	if registered {
+		if err := fetchPolicy(httpClient, cfg.Server.URL, agentID, policyEngine, features, fingerprintDB); err != nil {
+			log.Warn().Err(err).Msg("başlangıç politikası sunucudan alınamadı, son bilinen ayar kullanılıyor")
+		}
 	}
 
 	rep := reporter.New(cfg.Server.URL, agentID, httpClient, reporter.Config{
@@ -193,7 +201,7 @@ func realMain() int {
 	startMonitors(cfg, policyEngine, rep, features, perfCtrl, ocrScanner, fingerprintDB, monReg)
 
 	// Karantina otomatik temizleme: süresi dolan dosyaları periyodik siler.
-	quarantine.StartGC(cfg.Monitor.QuarantineRetentionDays)
+	quarantine.StartGC(cfg.Monitor.QuarantineRetentionDays, int64(cfg.Monitor.QuarantineWarnMB)<<20)
 
 	exitCh := make(chan int, 1)
 	requestExit := func(code int) {
@@ -227,27 +235,104 @@ func realMain() int {
 		defer stopWatch()
 	}
 
-	go connectPolicyStream(cfg, httpClient, agentID, policyEngine, features, rep, fingerprintDB, cmdHandler)
-	go heartbeatLoop(httpClient, cfg.Server.URL, agentID, policyEngine, rep, monReg, ocrScanner, cfg.Agent.DataDir, netKick, auditLog)
+	// currentID kayıt sonrası güncellenir; SIGHUP politika yenilemesi okur.
+	var currentID atomic.Value
+	currentID.Store(agentID)
+	startRemote := func(id string) {
+		go connectPolicyStream(cfg, httpClient, id, policyEngine, features, rep, fingerprintDB, cmdHandler)
+		go heartbeatLoop(httpClient, cfg.Server.URL, id, policyEngine, rep, monReg, ocrScanner, cfg.Agent.DataDir, netKick, auditLog)
+	}
+	if registered {
+		startRemote(agentID)
+	} else {
+		go func() {
+			id := retryRegister(func() (string, error) { return register(httpClient, cfg) },
+				netutil.NewBackoff(15*time.Second, 15*time.Minute).Next, time.Sleep, cfg.Agent.DataDir)
+			currentID.Store(id)
+			log.Info().Str("agent_id", id).Msg("sunucuya kayıt başarılı (arka plan), normal akışa geçildi")
+			auditLog.Info("sunucuya kayıt başarılı", map[string]string{"agent_id": id})
+			if err := fetchPolicy(httpClient, cfg.Server.URL, id, policyEngine, features, fingerprintDB); err != nil {
+				log.Warn().Err(err).Msg("politika sunucudan alınamadı")
+			}
+			startRemote(id)
+		}()
+	}
 	go startHealthServer(cfg.Agent.HealthAddr, agentID, policyEngine, rep, monReg, ocrScanner, cfg.Agent.DataDir, auditLog)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
+	// SIGHUP (reload_config komutu): süreç sonlanmaz.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	curCfg := &atomic.Pointer[agentconfig.Config]{}
+	curCfg.Store(cfg)
+
 	exitCode := 0
-	select {
-	case <-quit:
-
-		log.Info().Msg("sinyal alındı, agent kapatılıyor...")
-	case code := <-exitCh:
-
-		exitCode = code
-		log.Info().Int("exit_code", code).Msg("uzaktan komutla agent kapatılıyor...")
+wait:
+	for {
+		select {
+		case <-hup:
+			reloadConfig(*configPath, curCfg)
+			if id, _ := currentID.Load().(string); id != "" {
+				if err := fetchPolicy(httpClient, cfg.Server.URL, id, policyEngine, features, fingerprintDB); err != nil {
+					log.Warn().Err(err).Msg("SIGHUP: politika yenilenemedi, mevcut politika korunuyor")
+				}
+			}
+		case <-quit:
+			log.Info().Msg("sinyal alındı, agent kapatılıyor...")
+			break wait
+		case code := <-exitCh:
+			exitCode = code
+			log.Info().Int("exit_code", code).Msg("uzaktan komutla agent kapatılıyor...")
+			break wait
+		}
 	}
 
 	auditLog.Info("agent kapatıldı", map[string]string{"exit_code": fmt.Sprintf("%d", exitCode)})
 
 	return exitCode
+}
+
+const agentIDFile = "agent_id"
+
+// initialRegister kaydı bir kez dener. Başarısızsa diskteki son bilinen kimliği
+// (yoksa "") döndürür ve registered=false verir; asla süreci sonlandırmaz.
+func initialRegister(reg func() (string, error), dataDir string) (id string, registered bool) {
+	id, err := reg()
+	if err == nil && id != "" {
+		_ = os.WriteFile(filepath.Join(dataDir, agentIDFile), []byte(id), 0600)
+		return id, true
+	}
+	if err != nil {
+		log.Warn().Err(err).Msg("kayıt hatası")
+	}
+	b, _ := os.ReadFile(filepath.Join(dataDir, agentIDFile))
+	return strings.TrimSpace(string(b)), false
+}
+
+// retryRegister kayıt başarılı olana kadar backoff ile yeniden dener.
+func retryRegister(reg func() (string, error), next func() time.Duration, sleep func(time.Duration), dataDir string) string {
+	for {
+		sleep(next())
+		if id, ok := initialRegister(reg, dataDir); ok {
+			return id
+		}
+	}
+}
+
+// reloadConfig config'i yeniden yükler; geçersizse eskisiyle devam eder.
+// shortcut: izleyiciler başlangıç config'iyle çalışır, yeni değerler yeniden
+// başlatmada devreye girer; canlı uygulama gerekirse tüketicilere taşınmalı.
+func reloadConfig(path string, cur *atomic.Pointer[agentconfig.Config]) bool {
+	c, err := agentconfig.Load(path)
+	if err != nil {
+		log.Error().Err(err).Msg("SIGHUP: config geçersiz, eski yapılandırma ile devam ediliyor")
+		return false
+	}
+	cur.Store(c)
+	log.Info().Msg("SIGHUP: config yeniden yüklendi")
+	return true
 }
 
 // mergePaths base listesine extra yollarını (zaten yoksa) ekler; sıra korunur.
