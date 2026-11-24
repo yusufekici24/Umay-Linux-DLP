@@ -130,7 +130,7 @@ deb-agent: build-agent
 		echo "Çözüm 2: scp root@SUNUCU:/etc/dlp-server/certs/ca.crt certs/ca.crt"; \
 		exit 1; \
 	fi
-	cp deployments/setup.conf.example packaging/agent/etc/dlp-agent/setup.conf.example
+	install -m 0600 deployments/setup.conf.example packaging/agent/etc/dlp-agent/setup.conf.example
 	cp packaging/agent/lib/systemd/system/dlp-agent.service \
 	   packaging/agent/lib/systemd/system/dlp-agent.service 2>/dev/null || true
 	chmod 755 packaging/agent/DEBIAN/preinst packaging/agent/DEBIAN/postinst packaging/agent/DEBIAN/prerm
@@ -141,7 +141,7 @@ deb-agent: build-agent
 	@echo "Agent paketi hazır: deb/dlp-agent_$(AGENT_DEB_VERSION)_amd64.deb"
 	@echo ""
 	@echo "Dağıtım için:"
-	@echo "  1. cp deployments/setup.conf.example setup.conf"
+	@echo "  1. install -m 0600 deployments/setup.conf.example setup.conf"
 	@echo "  2. setup.conf dosyasını düzenleyin (SERVER_IP + ENROLLMENT_TOKEN)"
 	@echo "  3. deb/dlp-agent_$(AGENT_DEB_VERSION)_amd64.deb dosyasını sunucuya kopyalayın:"
 	@echo "       scp deb/dlp-agent_$(AGENT_DEB_VERSION)_amd64.deb root@SUNUCU:/opt/dlp-server/agent/dlp-agent.deb"

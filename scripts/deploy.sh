@@ -134,7 +134,7 @@ $SSH "systemctl is-active ${SERVER_SERVICE}" | grep -q "active" && \
   err "Servis başlatılamadı! Kontrol: ssh ${SERVER_USER}@${SERVER_HOST} journalctl -u ${SERVER_SERVICE} -n 50"
 
 log "Deploy doğrulanıyor..."
-DEPLOYED_VER=$($SSH "curl -sk https://localhost:9443/health 2>/dev/null | grep -o '\"version\":\"[^\"]*\"' || true")
+DEPLOYED_VER=$($SSH "curl -s --cacert /etc/dlp-server/certs/ca.crt https://localhost:9443/health 2>/dev/null | grep -o '\"version\":\"[^\"]*\"' || true")
 if [ -n "$DEPLOYED_VER" ]; then
   info "Çalışan sürüm: ${DEPLOYED_VER}"
 else
