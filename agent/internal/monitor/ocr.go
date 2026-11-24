@@ -98,6 +98,9 @@ func (s *OCRScanner) extractText(filePath string) (string, error) {
 	return string(data), nil
 }
 
+// maxOCRRuleTextBytes: politika kurallarının değerlendirdiği OCR metni üst sınırı.
+const maxOCRRuleTextBytes = 1 << 20
+
 func (s *OCRScanner) analyzeText(text, sourcePath string, context map[string]string) error {
 	matches := ScanText(text)
 	if len(matches) == 0 {
@@ -122,7 +125,7 @@ func (s *OCRScanner) analyzeText(text, sourcePath string, context map[string]str
 	}
 	details["match_types"] = strings.Join(uniqueStrings(types), ",")
 
-	action, _, rule := s.engine.Evaluate(apitypes.EventFileTransfer, text[:min(len(text), 500)])
+	action, _, rule := s.engine.Evaluate(apitypes.EventFileTransfer, text[:min(len(text), maxOCRRuleTextBytes)])
 	enrichPolicyDetails(details, rule, action)
 	notifyIfNeeded(action, rule, details)
 

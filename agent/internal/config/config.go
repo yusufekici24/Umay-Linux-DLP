@@ -40,6 +40,9 @@ type MonitorConfig struct {
 	// QuarantineRetentionDays: karantinaya alınan dosyalar bu süreden sonra
 	// otomatik silinir. 0 → varsayılan (60 gün).
 	QuarantineRetentionDays int `yaml:"quarantine_retention_days"`
+	// QuarantineWarnMB: karantina toplam boyutu bu eşiği aşınca uyarı loglanır
+	// (silme yapılmaz). 0 → varsayılan (2048 MiB).
+	QuarantineWarnMB int `yaml:"quarantine_warn_mb"`
 }
 
 type ReporterConfig struct {
@@ -97,6 +100,9 @@ func Load(path string) (*Config, error) {
 	if cfg.Monitor.QuarantineRetentionDays == 0 {
 		cfg.Monitor.QuarantineRetentionDays = 60
 	}
+	if cfg.Monitor.QuarantineWarnMB == 0 {
+		cfg.Monitor.QuarantineWarnMB = 2048
+	}
 	if cfg.Agent.HealthAddr == "" {
 		cfg.Agent.HealthAddr = "127.0.0.1:9090"
 	}
@@ -106,6 +112,7 @@ func Load(path string) (*Config, error) {
 	// tüketimine sürüklemesini engeller.
 	cfg.Monitor.MaxFileSizeMB = clampInt(cfg.Monitor.MaxFileSizeMB, 1, 2048, 100)
 	cfg.Monitor.QuarantineRetentionDays = clampInt(cfg.Monitor.QuarantineRetentionDays, 1, 3650, 60)
+	cfg.Monitor.QuarantineWarnMB = clampInt(cfg.Monitor.QuarantineWarnMB, 1, 1<<20, 2048)
 	cfg.Reporter.BatchSize = clampInt(cfg.Reporter.BatchSize, 1, 1000, 10)
 	cfg.Reporter.FlushSeconds = clampInt(cfg.Reporter.FlushSeconds, 1, 3600, 5)
 	cfg.Reporter.MaxQueueSize = clampInt(cfg.Reporter.MaxQueueSize, 10, 1_000_000, 1000)
