@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -19,6 +20,14 @@ const (
 	EventQueueKey = "dlp:events:queue"
 	AlertQueueKey = "dlp:alerts:queue"
 	DeadLetterKey = "dlp:events:dead"
+	// Alarm kuyruğu da olay kuyruğu gibi güvenilirdir: BLMOVE ile processing
+	// listesine alınır, bildirim sonuçlanınca LREM. Başarısız bildirimler
+	// AlertRetryKey ZSET'inde (member = yük JSON'u, score = tekrar zamanı)
+	// üstel geri çekilmeyle beklenir; tükenince AlertDeadKey listesine düşer.
+	AlertProcessingKey = "dlp:alerts:processing"
+	AlertRetryKey      = "dlp:alerts:retry"
+	AlertDeadKey       = "dlp:alerts:dead"
+	maxAlertAttempts   = 5
 	// ProcessingPrefix her worker'ın "işleniyor" listesinin öneki. BLMOVE ile
 	// iş buraya atomik taşınır; başarıda LREM ile silinir. Süreç çökerse iş
 	// burada kalır ve açılışta ana kuyruğa geri alınır (en-az-bir-kez teslim).
@@ -99,6 +108,14 @@ func (p *Pool) reclaimOrphans(ctx context.Context) int {
 			}
 			total++
 		}
+	}
+	// Alarm processing listesi: çökmeden kalan alarmlar ana alarm kuyruğuna döner.
+	for {
+		_, err := p.rdb.LMove(ctx, AlertProcessingKey, AlertQueueKey, "RIGHT", "LEFT").Result()
+		if err != nil {
+			break
+		}
+		total++
 	}
 	return total
 }
@@ -193,28 +210,52 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 			continue
 		}
 
+		var requeueKey string
+		var requeueData []byte
 		if err := p.processEvent(ctx, job); err != nil {
 			p.metrics.Failed.Add(1)
 			job.Attempts++
+			requeueData, _ = json.Marshal(job)
 			if job.Attempts < maxRetries {
-				data, _ := json.Marshal(job)
-				p.rdb.LPush(ctx, EventQueueKey, data)
-				p.metrics.Retried.Add(1)
-				log.Warn().Err(err).Int("attempt", job.Attempts).Msg("event işleme başarısız, yeniden kuyruğa alındı")
+				requeueKey = EventQueueKey
+				log.Warn().Err(err).Int("attempt", job.Attempts).Msg("event işleme başarısız, yeniden kuyruğa alınacak")
 			} else {
-				data, _ := json.Marshal(job)
-				p.rdb.LPush(ctx, DeadLetterKey, data)
-				p.metrics.DeadLetter.Add(1)
-				log.Error().Err(err).Str("event_id", job.Event.ID).Msg("max retry aşıldı, dead letter'a taşındı")
+				requeueKey = DeadLetterKey
+				log.Error().Err(err).Str("event_id", job.Event.ID).Msg("max retry aşıldı, dead letter'a taşınacak")
 			}
 		} else {
 			p.metrics.Processed.Add(1)
 		}
-		// İş sonuçlandı (başarı / retry / dead-letter): processing listesinden
-		// tam bu payload'ı sil. Retry/dead durumunda kopya zaten yeni JSON ile
-		// yeniden kuyruklandığı için orijinali kaldırmak güvenlidir.
-		p.rdb.LRem(ctx, procKey, 1, payload)
+		if err := settleEvent(ctx, p.rdb, procKey, payload, requeueKey, requeueData); err != nil {
+			// İş processing listesinde kalır; açılıştaki reclaimOrphans yeniden işler.
+			p.metrics.RequeueFailed.Add(1)
+			log.Error().Err(err).Str("event_id", job.Event.ID).Msg("iş yeniden kuyruğa/dead-letter'a yazılamadı, processing listesinde bırakıldı")
+		} else if requeueKey == EventQueueKey {
+			p.metrics.Retried.Add(1)
+		} else if requeueKey == DeadLetterKey {
+			p.metrics.DeadLetter.Add(1)
+		}
 	}
+}
+
+// jobStore settle yardımcılarının ihtiyaç duyduğu Redis alt kümesi (testte sahte).
+type jobStore interface {
+	LPush(ctx context.Context, key string, values ...interface{}) *redis.IntCmd
+	LRem(ctx context.Context, key string, count int64, value interface{}) *redis.IntCmd
+	ZAdd(ctx context.Context, key string, members ...redis.Z) *redis.IntCmd
+}
+
+// settleEvent işi sonuçlandırır: önce (varsa) yeniden kuyruk/dead-letter'a
+// yazar, YALNIZCA yazma başarılıysa processing'den siler. Yazma hata verirse
+// LRem yapılmaz; iş kaybolmaz. Çökme iki adım arasına denk gelirse iş iki kez
+// işlenebilir (en-az-bir-kez).
+func settleEvent(ctx context.Context, st jobStore, procKey, payload, destKey string, data []byte) error {
+	if destKey != "" {
+		if err := st.LPush(ctx, destKey, data).Err(); err != nil {
+			return err
+		}
+	}
+	return st.LRem(ctx, procKey, 1, payload).Err()
 }
 
 func (p *Pool) processEvent(ctx context.Context, job EventJob) error {
@@ -256,7 +297,10 @@ func (p *Pool) processEvent(ctx context.Context, job EventJob) error {
 				"severity": job.Event.Severity,
 				"type":     job.Event.Type,
 			})
-			p.rdb.LPush(ctx, AlertQueueKey, alertData)
+			if err := p.rdb.LPush(ctx, AlertQueueKey, alertData).Err(); err != nil {
+				// Olay DB'de; yalnızca bildirim kuyruğa alınamadı. Sessiz kalma.
+				log.Error().Err(err).Str("alert_id", alert.ID).Msg("alarm bildirim kuyruğuna yazılamadı")
+			}
 		}
 	}
 
@@ -264,6 +308,7 @@ func (p *Pool) processEvent(ctx context.Context, job EventJob) error {
 }
 
 func (p *Pool) runAlertWorker(ctx context.Context) {
+	go p.runAlertRetryDrainer(ctx)
 	for {
 		select {
 		case <-p.stopCh:
@@ -271,7 +316,7 @@ func (p *Pool) runAlertWorker(ctx context.Context) {
 		default:
 		}
 
-		result, err := p.rdb.BRPop(ctx, 2*time.Second, AlertQueueKey).Result()
+		payload, err := p.rdb.BLMove(ctx, AlertQueueKey, AlertProcessingKey, "RIGHT", "LEFT", 2*time.Second).Result()
 		if err == redis.Nil {
 			continue
 		}
@@ -279,28 +324,112 @@ func (p *Pool) runAlertWorker(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			time.Sleep(time.Second)
+			log.Error().Err(err).Msg("Redis alarm BLMOVE hatası")
+			select {
+			case <-p.stopCh:
+				return
+			case <-time.After(time.Second):
+			}
 			continue
 		}
 
-		if len(result) < 2 {
-			continue
+		// En-az-bir-kez teslim: gönderim başarılı olduktan sonra LREM'den önce
+		// çökülürse alarm açılışta geri alınır ve bildirim iki kez gidebilir.
+		deliverErr, permanent := p.deliverAlert(payload)
+		var settleErr error
+		switch {
+		case deliverErr == nil || permanent:
+			if permanent {
+				log.Error().Err(deliverErr).Msg("alarm yükü işlenemez, atlandı")
+			}
+			settleErr = p.rdb.LRem(ctx, AlertProcessingKey, 1, payload).Err()
+		default:
+			settleErr = p.failAlert(ctx, p.rdb, payload, p.metrics, time.Now())
 		}
+		if settleErr != nil {
+			// LRem/yazma başarısız: alarm processing'de kalır, açılışta kurtarılır.
+			log.Error().Err(settleErr).Msg("alarm sonuçlandırılamadı, processing listesinde bırakıldı")
+		}
+	}
+}
 
-		var payload map[string]string
-		if err := json.Unmarshal([]byte(result[1]), &payload); err != nil {
-			continue
-		}
+// deliverAlert bildirimi gönderir. permanent=true: yük bozuk ya da alarm/olay
+// DB'de yok; yeniden denemek anlamsız.
+func (p *Pool) deliverAlert(payload string) (err error, permanent bool) {
+	var m map[string]string
+	if err := json.Unmarshal([]byte(payload), &m); err != nil {
+		return err, true
+	}
+	var alert models.Alert
+	if err := p.db.First(&alert, "id = ?", m["alert_id"]).Error; err != nil {
+		return err, errors.Is(err, gorm.ErrRecordNotFound)
+	}
+	var event models.Event
+	if err := p.db.First(&event, "id = ?", m["event_id"]).Error; err != nil {
+		return err, errors.Is(err, gorm.ErrRecordNotFound)
+	}
+	return p.notifier.SendAlert(alert, event), false
+}
 
-		var alert models.Alert
-		if err := p.db.First(&alert, "id = ?", payload["alert_id"]).Error; err != nil {
-			continue
-		}
-		var event models.Event
-		if err := p.db.First(&event, "id = ?", payload["event_id"]).Error; err != nil {
-			continue
-		}
+// failAlert başarısız bildirimi üstel geri çekilmeyle retry ZSET'ine, deneme
+// hakkı bitince dead-letter listesine yazar; yazma başarılıysa processing'den
+// siler (başarısızsa silmez).
+func (p *Pool) failAlert(ctx context.Context, st jobStore, payload string, m *Metrics, now time.Time) error {
+	var body map[string]string
+	if json.Unmarshal([]byte(payload), &body) != nil || body == nil {
+		body = map[string]string{}
+	}
+	attempts, _ := strconv.Atoi(body["attempts"])
+	attempts++
+	body["attempts"] = strconv.Itoa(attempts)
+	data, _ := json.Marshal(body)
 
-		p.notifier.SendAlert(alert, event)
+	dead := attempts >= maxAlertAttempts
+	var err error
+	if dead {
+		err = st.LPush(ctx, AlertDeadKey, data).Err()
+	} else {
+		due := now.Add(indexRetryDelay(int64(attempts))).Unix()
+		err = st.ZAdd(ctx, AlertRetryKey, redis.Z{Score: float64(due), Member: string(data)}).Err()
+	}
+	if err != nil {
+		return err
+	}
+	if dead {
+		m.AlertDeadLetter.Add(1)
+		log.Error().Str("alert_id", body["alert_id"]).Msg("alarm bildirimi tüm denemelere rağmen gönderilemedi, dead-letter'a taşındı")
+	} else {
+		m.AlertRetried.Add(1)
+	}
+	return st.LRem(ctx, AlertProcessingKey, 1, payload).Err()
+}
+
+// runAlertRetryDrainer zamanı gelen alarm yeniden denemelerini ana alarm
+// kuyruğuna geri koyar.
+func (p *Pool) runAlertRetryDrainer(ctx context.Context) {
+	t := time.NewTicker(indexRetryTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.stopCh:
+			return
+		case <-t.C:
+		}
+		due, err := p.rdb.ZRangeByScore(ctx, AlertRetryKey, &redis.ZRangeBy{
+			Min: "0", Max: strconv.FormatInt(time.Now().Unix(), 10), Count: 100,
+		}).Result()
+		if err != nil {
+			continue
+		}
+		for _, member := range due {
+			pipe := p.rdb.TxPipeline()
+			pipe.ZRem(ctx, AlertRetryKey, member)
+			pipe.LPush(ctx, AlertQueueKey, member)
+			if _, err := pipe.Exec(ctx); err != nil {
+				log.Error().Err(err).Msg("alarm yeniden denemesi kuyruğa alınamadı")
+			}
+		}
 	}
 }

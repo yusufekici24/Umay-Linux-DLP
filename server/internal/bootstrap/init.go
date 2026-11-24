@@ -249,7 +249,7 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "webhook_enabled", Value: "false"},
 		{Key: "webhook_url", Value: ""},
 		{Key: "webhook_method", Value: "POST"},
-		{Key: "webhook_headers", Value: ""},
+		{Key: "webhook_headers", Value: "", Encrypted: true},
 
 		{Key: "alert_email_subject_template", Value: ""},
 		{Key: "alert_email_body_template", Value: ""},
