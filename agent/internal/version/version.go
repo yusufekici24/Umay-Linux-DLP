@@ -19,17 +19,22 @@ func Full() string {
 	return fmt.Sprintf("%s.%s.%s (commit=%s date=%s)", Major, Minor, Patch, BuildCommit, BuildDate)
 }
 
-func IsNewerThan(other string) bool {
-	var oMaj, oMin, oPatch int
-	fmt.Sscanf(other, "%d.%d.%d", &oMaj, &oMin, &oPatch)
-	var maj, min, patch int
-	fmt.Sscanf(String(), "%d.%d.%d", &maj, &min, &patch)
+func IsNewerThan(other string) bool { return Newer(String(), other) }
 
-	if maj != oMaj {
-		return maj > oMaj
+// Newer candidate'ın current'tan KESİNLİKLE büyük olup olmadığını döner
+// (eşit → false). Güncelleme yardımcısı sürüm düşürmeyi/eşitliği bu şekilde
+// reddeder; ayrıştırılamayan sürüm 0.0.0 sayılır (yani asla "yeni" olmaz).
+func Newer(candidate, current string) bool {
+	parse := func(v string) [3]int {
+		var p [3]int
+		fmt.Sscanf(v, "%d.%d.%d", &p[0], &p[1], &p[2])
+		return p
 	}
-	if min != oMin {
-		return min > oMin
+	c, o := parse(candidate), parse(current)
+	for i := range c {
+		if c[i] != o[i] {
+			return c[i] > o[i]
+		}
 	}
-	return patch > oPatch
+	return false
 }

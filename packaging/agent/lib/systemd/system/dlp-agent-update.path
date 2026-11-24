@@ -1,0 +1,10 @@
+[Unit]
+Description=LinuxDLP Agent - guncelleme istegi izleyicisi
+
+[Path]
+# Ajan dogrulanmis binary'yi update/staged altina koyup istegi atomik rename ile yazar.
+PathExists=/var/lib/dlp-agent/update/request.json
+Unit=dlp-agent-update.service
+
+[Install]
+WantedBy=multi-user.target

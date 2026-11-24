@@ -25,6 +25,7 @@ import (
 	"github.com/linuxdlp/server/internal/bootstrap"
 	"github.com/linuxdlp/server/internal/cache"
 	srvconfig "github.com/linuxdlp/server/internal/config"
+	"github.com/linuxdlp/server/internal/ctrlsign"
 	"github.com/linuxdlp/server/internal/db"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/kerb"
@@ -64,6 +65,19 @@ func main() {
 	if err := secret.Init(secretKeyFile); err != nil {
 		log.Fatal().Err(err).Msg("sır şifreleme başlatılamadı (DLP_SECRET_KEY / SECRET_KEY_FILE kontrol edin)")
 	}
+
+	// Kontrol imza anahtarı (O12): politika ve yüksek etkili komutları imzalar.
+	// Yoksa üretilir; ajanlar public kısmını ilk kayıtta sabitler. Yedeğe dahil
+	// edin: kaybolursa filodaki ajanlar yeni anahtarı reddeder.
+	ctrlKeyFile := os.Getenv("CONTROL_SIGN_KEY_FILE")
+	if ctrlKeyFile == "" {
+		ctrlKeyFile = "/var/lib/dlp-server/control_sign.key"
+	}
+	ctrlSigner, err := ctrlsign.LoadOrCreate(ctrlKeyFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("kontrol imza anahtarı yüklenemedi/üretilemedi")
+	}
+	api.SetControlSigner(ctrlSigner)
 
 	gormDB, err := db.Connect(db.Config{
 		Host: cfg.DB.Host, Port: cfg.DB.Port,

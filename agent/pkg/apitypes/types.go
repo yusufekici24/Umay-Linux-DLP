@@ -84,6 +84,11 @@ type AgentCommand struct {
 	// üretilmiş Ed25519 imzası (base64). Yalnızca update komutunda kullanılır.
 	Signature string `json:"signature,omitempty"`
 
+	// AgentID hedef ajan; CtrlSig sunucu kontrol anahtarıyla (Ed25519) üretilmiş
+	// komut imzasıdır (O12). Ajan sabitlenmiş anahtarla doğrulamadan uygulamaz.
+	AgentID string `json:"agent_id,omitempty"`
+	CtrlSig string `json:"ctrl_sig,omitempty"`
+
 	// Target: komuta özel hedef. Karantina komutlarında stored (karantina id).
 	Target string `json:"target,omitempty"`
 }

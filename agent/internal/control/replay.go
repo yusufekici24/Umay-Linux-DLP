@@ -1,8 +1,10 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -22,6 +24,7 @@ type replayGuard struct {
 	mu sync.Mutex
 
 	seen    map[string]time.Time // command_id -> ilk işlenme zamanı
+	path    string               // doluysa seen diske kalıcıdır (yeniden başlatmada sıfırlanmaz)
 	maxAge  time.Duration        // IssuedAt için geriye dönük kabul penceresi
 	maxSkew time.Duration        // ileriye dönük saat kayması toleransı
 	retain  time.Duration        // dedup kayıtları ne kadar tutulur
@@ -32,9 +35,15 @@ type replayGuard struct {
 	lastRefill time.Time
 }
 
-func newReplayGuard() *replayGuard {
+// maxSeenEntries kalıcı dedup listesinin üst sınırı (en eskiler atılır).
+const maxSeenEntries = 1024
+
+// newReplayGuard path boş değilse görülen command_id listesini oradan yükler ve
+// her kabulde yazar. Kayıtlar retain süresi (TTL) dolunca atılır.
+func newReplayGuard(path string) *replayGuard {
 	now := time.Now()
-	return &replayGuard{
+	g := &replayGuard{
+		path:    path,
 		seen:    make(map[string]time.Time),
 		maxAge:  2 * time.Minute,
 		maxSkew: 1 * time.Minute,
@@ -44,6 +53,48 @@ func newReplayGuard() *replayGuard {
 		maxTokens:  5,
 		refillRate: 0.1, // ~10 saniyede 1 token (sürekli rejimde dakikada ~6)
 		lastRefill: now,
+	}
+	g.load(now)
+	return g
+}
+
+func (g *replayGuard) load(now time.Time) {
+	if g.path == "" {
+		return
+	}
+	raw, err := os.ReadFile(g.path)
+	if err != nil {
+		return
+	}
+	var m map[string]time.Time
+	if json.Unmarshal(raw, &m) != nil {
+		return
+	}
+	for id, ts := range m {
+		if now.Sub(ts) <= g.retain {
+			g.seen[id] = ts
+		}
+	}
+}
+
+// persist çağıran mu'yu tutar. Yazma hatası dedup'ı bellekte sürdürür.
+func (g *replayGuard) persist() {
+	if g.path == "" {
+		return
+	}
+	for len(g.seen) > maxSeenEntries {
+		oldestID, oldest := "", time.Time{}
+		for id, ts := range g.seen {
+			if oldestID == "" || ts.Before(oldest) {
+				oldestID, oldest = id, ts
+			}
+		}
+		delete(g.seen, oldestID)
+	}
+	b, _ := json.Marshal(g.seen)
+	tmp := g.path + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, g.path)
 	}
 }
 
@@ -91,6 +142,7 @@ func (g *replayGuard) admit(cmd apitypes.AgentCommand, requireFresh bool) error 
 
 	if cmd.CommandID != "" {
 		g.seen[cmd.CommandID] = now
+		g.persist()
 	}
 	return nil
 }
