@@ -1,0 +1,46 @@
+[Unit]
+Description=LinuxDLP şifreli yedek (PostgreSQL + yapılandırma + anahtarlar)
+Documentation=file:///usr/share/doc/dlp-server/FELAKET-KURTARMA.md
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+# root: ara CA anahtarı / secret.key (dlp-server 0600) okunmalı; yetkiler aşağıda daraltılır.
+User=root
+EnvironmentFile=-/etc/dlp-server/backup.conf
+ExecStart=/usr/local/sbin/dlp-backup.sh
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+
+# Sertleştirme: yalnızca okuma + yedek dizinine yazma.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/dlp
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+# Dosya sahipliğini aşıp okumak (DAC_READ_SEARCH/OVERRIDE) dışında yetki yok.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dlp-backup

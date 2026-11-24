@@ -15,17 +15,25 @@ ok()    { echo -e "${GREEN}[✓]${NC} $*"; }
 #   --fresh        Mevcut veritabanını (linuxdlp) ve kullanıcıyı (dlp) SİLER; sertifikaları
 #                  ve config.env'i yeniden üretir. Varsayılan DEĞİLDİR.
 #   --yes-i-know   --fresh için etkileşimsiz onay (terminal yoksa zorunlu).
+#   --backup       Günlük şifreli yedek zamanlayıcısını (dlp-backup.timer) kurar ve etkinleştirir
+#                  (scripts/dlp-backup.sh; şifreleme anahtarı kurulumu: docs/FELAKET-KURTARMA.md).
+#   --opensearch-secure  Yerel OpenSearch'te güvenlik eklentisini açar: TLS (HTTP+transport, kurulum
+#                  CA'sından), admin parolası ve yalnızca olay indeksine yetkili 'dlp_server' kullanıcısı;
+#                  config.env'e OPENSEARCH_URL(https)/USERNAME/PASSWORD/CA_CERT yazılır. Varsayılan
+#                  KAPALI: mevcut kurulumlar bayrak verilmedikçe değişmez (docs/OPERASYON.md).
 #   --firewall     ufw kuruluysa yalnızca ajan (8443) ve panel (9443) portlarını açar.
 #                  Varsayılan KAPALI; ufw'yi etkinleştirmez, yalnızca kural ekler.
 # Bayraksız çalıştırma mevcut veri/CA/config.env'i korur (güncelleme/yeniden kurulum).
-FRESH=0; YES_I_KNOW=0; FIREWALL=0
+FRESH=0; YES_I_KNOW=0; FIREWALL=0; BACKUP=0; OS_SECURE=0
 for _arg in "$@"; do
     case "$_arg" in
         --fresh)      FRESH=1 ;;
         --yes-i-know) YES_I_KNOW=1 ;;
         --firewall)   FIREWALL=1 ;;
+        --backup)     BACKUP=1 ;;
+        --opensearch-secure) OS_SECURE=1 ;;
         -h|--help)    sed -n '/^# Bayraklar:/,/^# Bayraksız/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *)            error "Bilinmeyen bayrak: $_arg (--fresh, --yes-i-know, --firewall)" ;;
+        *)            error "Bilinmeyen bayrak: $_arg (--fresh, --yes-i-know, --firewall, --backup, --opensearch-secure)" ;;
     esac
 done
 
@@ -168,6 +176,11 @@ if ! command -v opensearch >/dev/null 2>&1 && [ ! -d "/usr/share/opensearch" ]; 
 fi
 
 OPENSEARCH_CONF="/etc/opensearch/opensearch.yml"
+# --opensearch-secure: yapılandırma + başlatma, CA/sertifikalar üretildikten sonra
+# ("OpenSearch güvenlik eklentisi" bölümü) yapılır. Aksi halde (varsayılan) eski davranış.
+if [ "$OS_SECURE" = 1 ]; then
+    info "OpenSearch güvenli kurulum CA üretiminden sonra yapılacak (--opensearch-secure)"
+else
 if [ -f "$OPENSEARCH_CONF" ]; then
     cat >> "$OPENSEARCH_CONF" << 'EOF'
 
@@ -180,6 +193,7 @@ fi
 systemctl start opensearch 2>/dev/null || warn "OpenSearch başlatılamadı, sonradan manuel başlatın"
 systemctl enable opensearch 2>/dev/null || true
 ok "OpenSearch hazır (port: ${OPENSEARCH_PORT})"
+fi
 fi
 
 log "CA ve TLS sertifikaları oluşturuluyor..."
@@ -380,6 +394,160 @@ set_env TLS_INTERMEDIATE_CERT "$CERT_DIR/interm.crt"
 set_env TLS_CA_KEY "$CERT_DIR/interm.key"
 ok "config.env hazır: $ENV_FILE"
 
+# ---------------------------------------------------------------------------
+# OpenSearch güvenlik eklentisi (--opensearch-secure). Sertifikalar kurulum CA'sının
+# ARA CA'sıyla imzalanır (CA bölümü değişmez); sunucu kök CA'ya güvenir.
+# ---------------------------------------------------------------------------
+if [ "$OS_SECURE" = 1 ]; then
+    [ "${SKIP_OPENSEARCH:-0}" != "1" ] || error "--opensearch-secure yerel OpenSearch içindir (cluster için cluster-install.sh)"
+    [ -f "$OPENSEARCH_CONF" ] || error "$OPENSEARCH_CONF yok: OpenSearch kurulu değil"
+    OS_ETC=/etc/opensearch; OS_CERTS=$OS_ETC/certs; OS_SEC=$OS_ETC/opensearch-security
+    OS_ADMIN_PASS_FILE="$CONF_DIR/opensearch-admin.pass"
+    OS_HOME=/usr/share/opensearch
+    if grep -q '^# LinuxDLP-secure$' "$OPENSEARCH_CONF" && [ -n "$(env_get OPENSEARCH_PASSWORD)" ]; then
+        info "OpenSearch güvenlik eklentisi zaten yapılandırılmış, atlanıyor"
+    else
+        log "OpenSearch güvenlik eklentisi yapılandırılıyor..."
+        [ -d "$OS_SEC" ] || error "$OS_SEC yok (opensearch-security eklentisi kurulu değil)"
+        systemctl stop opensearch 2>/dev/null || true
+        cp -a "$OPENSEARCH_CONF" "$OPENSEARCH_CONF.bak.$(date +%s)"
+
+        # Düğüm sertifikası: yaprak + ara CA zinciri; anahtar PKCS#8.
+        install -d -m 750 -o root -g opensearch "$OS_CERTS"
+        OS_TMP=$(mktemp -d)
+        openssl genrsa 2048 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$OS_CERTS/node.key"
+        cat > "$OS_TMP/node.cnf" << EOF
+[req]
+distinguished_name = dn
+req_extensions = v3
+prompt = no
+[dn]
+CN = $HOSTNAME
+O = LinuxDLP
+C = TR
+[v3]
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+subjectAltName = DNS:$HOSTNAME, DNS:localhost, IP:$SERVER_IP, IP:127.0.0.1
+EOF
+        openssl req -new -key "$OS_CERTS/node.key" -out "$OS_TMP/node.csr" -config "$OS_TMP/node.cnf"
+        openssl x509 -req -sha256 -days 730 -in "$OS_TMP/node.csr" -CA "$INT_CRT" -CAkey "$INT_KEY" \
+            -CAcreateserial -extfile "$OS_TMP/node.cnf" -extensions v3 -out "$OS_TMP/node.crt" 2>/dev/null
+        cat "$OS_TMP/node.crt" "$INT_CRT" > "$OS_CERTS/node.crt"
+        cp "$ROOT_CRT" "$OS_CERTS/ca.crt"
+        chown root:opensearch "$OS_CERTS"/*; chmod 640 "$OS_CERTS/node.key"; chmod 644 "$OS_CERTS/node.crt" "$OS_CERTS/ca.crt"
+
+        # opensearch.yml: eski (demo/disabled) güvenlik satırları ve alt liste satırları silinir.
+        awk '/^plugins\.security\./{skip=1; next} skip && /^[[:space:]]+(-|[^[:space:]])/{next} {skip=0} !/^network\.host:/' \
+            "$OPENSEARCH_CONF" > "$OS_TMP/os.yml"
+        grep -q '^discovery.type:' "$OS_TMP/os.yml" || echo 'discovery.type: single-node' >> "$OS_TMP/os.yml"
+        cat >> "$OS_TMP/os.yml" << EOF
+# LinuxDLP-secure
+network.host: 127.0.0.1
+plugins.security.ssl.transport.pemcert_filepath: certs/node.crt
+plugins.security.ssl.transport.pemkey_filepath: certs/node.key
+plugins.security.ssl.transport.pemtrustedcas_filepath: certs/ca.crt
+plugins.security.ssl.transport.enforce_hostname_verification: false
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: certs/node.crt
+plugins.security.ssl.http.pemkey_filepath: certs/node.key
+plugins.security.ssl.http.pemtrustedcas_filepath: certs/ca.crt
+plugins.security.allow_default_init_securityindex: true
+EOF
+        install -m 660 -o root -g opensearch "$OS_TMP/os.yml" "$OPENSEARCH_CONF"
+
+        # Kullanıcılar: demo kullanıcıları (bilinen parolalar) atılır; yalnızca admin + dlp_server.
+        os_hash() { # parola stdin'den; çıktı bcrypt değilse hash.sh -p'ye düşer
+            local h
+            h=$(printf '%s\n' "$1" | OPENSEARCH_JAVA_HOME="$OS_HOME/jdk" OPENSEARCH_HOME="$OS_HOME" \
+                bash "$OS_HOME/plugins/opensearch-security/tools/hash.sh" 2>/dev/null | tail -1)
+            # shellcheck disable=SC2016  # bcrypt öneki sabit metin
+            case "${h:0:4}" in '$2y$'|'$2a$'|'$2b$') ;; *)
+                h=$(OPENSEARCH_JAVA_HOME="$OS_HOME/jdk" OPENSEARCH_HOME="$OS_HOME" \
+                    bash "$OS_HOME/plugins/opensearch-security/tools/hash.sh" -p "$1" 2>/dev/null | tail -1) ;;
+            esac
+            printf '%s' "$h"
+        }
+        OS_SRV_PASS=$(rand_pass)
+        H_ADMIN=$(os_hash "$OPENSEARCH_ADMIN_PASS"); H_SRV=$(os_hash "$OS_SRV_PASS")
+        [ -n "$H_ADMIN" ] && [ -n "$H_SRV" ] || error "parola özeti üretilemedi (hash.sh)"
+        OS_IDX_NAME=$(env_get OPENSEARCH_INDEX); OS_IDX_NAME="${OS_IDX_NAME:-linuxdlp-events}"
+        cat > "$OS_TMP/internal_users.yml" << EOF
+---
+_meta:
+  type: "internalusers"
+  config_version: 2
+admin:
+  hash: "$H_ADMIN"
+  reserved: true
+  backend_roles: ["admin"]
+  description: "LinuxDLP yönetici (yalnızca operatör)"
+dlp_server:
+  hash: "$H_SRV"
+  reserved: false
+  backend_roles: []
+  description: "dlp-server servisi: yalnızca olay indeksleri"
+EOF
+        cat > "$OS_TMP/roles.yml" << EOF
+---
+_meta:
+  type: "roles"
+  config_version: 2
+dlp_server_role:
+  reserved: false
+  cluster_permissions: ["cluster_monitor"]
+  index_permissions:
+    - index_patterns: ["${OS_IDX_NAME}*", "dlp-events*"]
+      allowed_actions: ["crud", "create_index", "indices_monitor", "indices:admin/get"]
+EOF
+        cat > "$OS_TMP/roles_mapping.yml" << EOF
+---
+_meta:
+  type: "rolesmapping"
+  config_version: 2
+all_access:
+  reserved: false
+  backend_roles: ["admin"]
+  users: ["admin"]
+dlp_server_role:
+  reserved: false
+  users: ["dlp_server"]
+EOF
+        for f in internal_users roles roles_mapping; do
+            [ -f "$OS_SEC/$f.yml" ] && cp -a "$OS_SEC/$f.yml" "$OS_SEC/$f.yml.bak"
+            install -m 640 -o root -g opensearch "$OS_TMP/$f.yml" "$OS_SEC/$f.yml"
+        done
+        rm -rf "$OS_TMP"
+
+        (umask 077; printf '%s\n' "$OPENSEARCH_ADMIN_PASS" > "$OS_ADMIN_PASS_FILE")
+        # Güvenlik indeksi ilk açılışta bu dosyalardan oluşturulur. Eski bir güvenlik
+        # indeksi varsa dosyalar yok sayılır: bkz. docs/OPERASYON.md.
+        systemctl start opensearch
+        systemctl enable opensearch 2>/dev/null || true
+
+        OS_OK=0
+        for _ in $(seq 1 45); do
+            if printf 'user = "dlp_server:%s"\n' "$OS_SRV_PASS" \
+                | curl -fsS -K - --cacert "$ROOT_CRT" "https://localhost:${OPENSEARCH_PORT}/_cluster/health" >/dev/null 2>&1; then
+                OS_OK=1; break
+            fi
+            sleep 2
+        done
+        [ "$OS_OK" = 1 ] || error "OpenSearch güvenli modda dlp_server ile yanıt vermedi: journalctl -u opensearch -n 50"
+        # Yetki sınırı doğrulaması: dlp_server güvenlik API'sine erişememeli.
+        _code=$(printf 'user = "dlp_server:%s"\n' "$OS_SRV_PASS" \
+            | curl -s -o /dev/null -w '%{http_code}' -K - --cacert "$ROOT_CRT" "https://localhost:${OPENSEARCH_PORT}/_plugins/_security/api/internalusers" || true)
+        [ "$_code" = 403 ] || warn "dlp_server güvenlik API'sinde beklenen 403 yerine $_code aldı; rolleri kontrol edin"
+
+        set_env OPENSEARCH_URL "https://localhost:${OPENSEARCH_PORT}"
+        set_env OPENSEARCH_USERNAME dlp_server
+        set_env OPENSEARCH_PASSWORD "$OS_SRV_PASS"
+        set_env OPENSEARCH_CA_CERT "$ROOT_CRT"
+        set_env OPENSEARCH_INSECURE false
+        ok "OpenSearch güvenli: https://localhost:${OPENSEARCH_PORT} (admin parolası: $OS_ADMIN_PASS_FILE)"
+    fi
+fi
+
 if [ -f "$BINARY" ]; then
     install -m 755 "$BINARY" /usr/bin/dlp-server
     ok "Binary kuruldu: /usr/bin/dlp-server"
@@ -528,6 +696,27 @@ HEREDOC
 chmod +x /usr/local/bin/dlp-new-agent-cert
 ok "dlp-new-agent-cert yardımcı komutu kuruldu"
 
+if [ "$BACKUP" = 1 ]; then
+    log "Şifreli yedek zamanlayıcısı kuruluyor..."
+    for _f in dlp-backup.sh dlp-restore.sh; do
+        [ -f "$SCRIPT_DIR/$_f" ] || error "$SCRIPT_DIR/$_f bulunamadı"
+        install -m 750 "$SCRIPT_DIR/$_f" "/usr/local/sbin/$_f"
+    done
+    _unitdir=""
+    for _d in "$SCRIPT_DIR" "$SCRIPT_DIR/../packaging/server/lib/systemd/system"; do
+        [ -f "$_d/dlp-backup.service" ] && _unitdir="$_d" && break
+    done
+    [ -n "$_unitdir" ] || error "dlp-backup.service/timer bulunamadı"
+    install -m 644 "$_unitdir/dlp-backup.service" "$_unitdir/dlp-backup.timer" /lib/systemd/system/
+    install -d -m 700 /var/backups/dlp
+    systemctl daemon-reload
+    systemctl enable --now dlp-backup.timer
+    if [ ! -s "$CONF_DIR/backup.pass" ] && ! grep -qs '^BACKUP_AGE_RECIPIENT=.' "$CONF_DIR/backup.conf"; then
+        warn "Yedek şifreleme anahtarı henüz yok, yedek alınamaz: (umask 077; openssl rand -base64 48 > $CONF_DIR/backup.pass) ve parolayı ÇEVRİMDIŞI saklayın (docs/FELAKET-KURTARMA.md)"
+    fi
+    ok "dlp-backup.timer etkin (günlük); kök CA anahtarını ayrıca çevrimdışı saklayın"
+fi
+
 if [ -f /usr/bin/dlp-server ]; then
     systemctl start dlp-server.service
     sleep 2
@@ -544,7 +733,7 @@ echo -e "${GREEN}║          LinuxDLP Server Kurulumu Tamamlandı             �
 echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
 echo -e "${GREEN}║${NC}  Admin API   : https://${SERVER_IP}:9443                    ${GREEN}║${NC}"
 echo -e "${GREEN}║${NC}  Agent API   : https://${SERVER_IP}:8443 (mTLS)             ${GREEN}║${NC}"
-echo -e "${GREEN}║${NC}  OpenSearch  : http://localhost:${OPENSEARCH_PORT}                 ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}  OpenSearch  : $(env_get OPENSEARCH_URL)                 ${GREEN}║${NC}"
 echo -e "${GREEN}║${NC}  Config      : $ENV_FILE            ${GREEN}║${NC}"
 echo -e "${GREEN}║${NC}  Sertifikalar: $CERT_DIR                      ${GREEN}║${NC}"
 echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"

@@ -1,0 +1,11 @@
+[Unit]
+Description=LinuxDLP günlük şifreli yedek
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=dlp-backup.service
+
+[Install]
+WantedBy=timers.target

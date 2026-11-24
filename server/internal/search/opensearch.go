@@ -43,6 +43,7 @@ func New(cfg Config) *Client {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 
 	if cfg.Insecure {
+		log.Warn().Msg("OPENSEARCH_INSECURE=true: OpenSearch TLS sertifikası DOĞRULANMIYOR (ortadaki adam riski); yalnızca geçici/test için kullanın")
 		tlsCfg.InsecureSkipVerify = true
 	} else if cfg.CACertPath != "" {
 		if pem, err := os.ReadFile(cfg.CACertPath); err == nil {
