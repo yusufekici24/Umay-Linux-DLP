@@ -32,7 +32,51 @@ type AuditHandler struct {
 }
 
 func NewAuditHandler(db *gorm.DB) *AuditHandler {
+	initAuditChain(db)
 	return &AuditHandler{db: db}
+}
+
+// initAuditChain hash'li kayıt yoksa zincirin başladığını (göç notu) ilk kayıt olarak yazar:
+// bundan önceki kayıtlar hash'siz kalır ve doğrulamaya girmez.
+func initAuditChain(db *gorm.DB) {
+	var hashed, legacy int64
+	db.Model(&models.AuditLog{}).Where("hash <> ''").Limit(1).Count(&hashed)
+	if hashed > 0 {
+		return
+	}
+	db.Model(&models.AuditLog{}).Count(&legacy)
+	writeAudit(db, "system", "audit-chain", "audit.chain_start", "audit", "", "",
+		fmt.Sprintf("hash zinciri bu kayıtla başlar (prev_hash=genesis); öncesindeki %d kayıt hash'siz/doğrulanamaz", legacy))
+}
+
+// Verify GET /api/v1/audit/verify: zinciri baştan doğrular, ilk kırık kaydı bildirir.
+func (h *AuditHandler) Verify(w http.ResponseWriter, r *http.Request) {
+	expected := models.AuditGenesis
+	var anchor models.AppSetting
+	if h.db.Where("key = ?", models.AuditAnchorKey).Take(&anchor).Error == nil && anchor.Value != "" {
+		expected = anchor.Value
+	}
+	const batch = 5000
+	var checked int64
+	var lastID uint
+	v := &models.AuditVerifier{Prev: expected}
+	for {
+		var rows []models.AuditLog
+		if err := h.db.Where("id > ?", lastID).Order("id ASC").Limit(batch).Find(&rows).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "dahili hata")
+			return
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if brokenID, reason := v.Check(rows); brokenID != 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "checked": checked, "broken_id": brokenID, "reason": reason})
+			return
+		}
+		checked += int64(len(rows))
+		lastID = rows[len(rows)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": checked})
 }
 
 func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {

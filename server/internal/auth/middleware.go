@@ -37,33 +37,6 @@ func RequireJWT(jwtMgr *JWTManager) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireJWTQuery SSE/EventSource uçları için: EventSource özel header
-// gönderemediğinden token'ı ?access_token= query parametresinden de kabul eder.
-// Authorization header'ı öncelikli; yoksa query'ye düşer.
-func RequireJWTQuery(jwtMgr *JWTManager) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tokenStr := ""
-			if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
-				tokenStr = strings.TrimPrefix(ah, "Bearer ")
-			} else {
-				tokenStr = r.URL.Query().Get("access_token")
-			}
-			if tokenStr == "" {
-				http.Error(w, `{"code":401,"message":"token gerekli"}`, http.StatusUnauthorized)
-				return
-			}
-			claims, err := jwtMgr.Authenticate(r.Context(), tokenStr)
-			if err != nil {
-				http.Error(w, `{"code":401,"message":"geçersiz token"}`, http.StatusUnauthorized)
-				return
-			}
-			ctx := context.WithValue(r.Context(), ClaimsKey, claims)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-}
-
 func RequireRole(roles ...string) func(http.Handler) http.Handler {
 	allowed := make(map[string]bool, len(roles))
 	for _, r := range roles {

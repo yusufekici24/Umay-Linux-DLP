@@ -7,38 +7,60 @@ export const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+// Access token yalnızca bellekte (JS değişkeni) tutulur: XSS localStorage'tan kalıcı token
+// çalamaz, ve Authorization başlığıyla gittiği için CSRF yüzeyi yoktur. Sayfa yenilenince
+// HttpOnly refresh cookie'siyle yeniden alınır (restoreSession). Rol/ekran listesi yalnızca
+// UI ipucudur; yetki kararı sunucudadır.
+let accessToken: string | null = null
+
+export const hasAccessToken = () => accessToken !== null
+
+// Eski sürümün localStorage'daki token'ları: açılışta silinir (refresh, geçiş için bir kez gövdede gönderilir).
+const legacyRefresh = localStorage.getItem('dlp_refresh')
+localStorage.removeItem('dlp_token')
+localStorage.removeItem('dlp_refresh')
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('dlp_token')
-  if (token) config.headers.Authorization = `Bearer ${token}`
+  if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`
   return config
 })
 
-const SESSION_KEYS = ['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user']
+const SESSION_KEYS = ['dlp_role', 'dlp_screens', 'dlp_user']
 
 function endSession() {
+  accessToken = null
   SESSION_KEYS.forEach((k) => localStorage.removeItem(k))
   window.location.href = '/login'
 }
 
 // Eşzamanlı 401'lerde tek bir refresh çağrısı (refresh token tek kullanımlık).
 let refreshing: Promise<string> | null = null
+let legacyBody: string | null = legacyRefresh
 
 function refreshAccessToken(): Promise<string> {
   if (!refreshing) {
-    const refresh = localStorage.getItem('dlp_refresh')
-    // Interceptor'sız çıplak axios: refresh'in kendi 401'i döngü yaratmasın.
-    refreshing = (refresh
-      ? axios.post<{ access_token: string; refresh_token: string }>(`${BASE}/api/v1/auth/refresh`, { refresh_token: refresh })
-      : Promise.reject(new Error('refresh token yok'))
-    )
+    // Interceptor'sız çıplak axios: refresh'in kendi 401'i döngü yaratmasın. Refresh token cookie'dedir.
+    const body = legacyBody ? { refresh_token: legacyBody } : {}
+    legacyBody = null
+    refreshing = axios.post<{ access_token: string }>(`${BASE}/api/v1/auth/refresh`, body)
       .then(({ data }) => {
-        localStorage.setItem('dlp_token', data.access_token)
-        localStorage.setItem('dlp_refresh', data.refresh_token)
+        accessToken = data.access_token
         return data.access_token
       })
       .finally(() => { refreshing = null })
   }
   return refreshing
+}
+
+// Sayfa açılışında bellekteki token yoksa refresh cookie'siyle oturumu geri kurar (başarısızsa false).
+export async function restoreSession(): Promise<boolean> {
+  if (accessToken) return true
+  try {
+    await refreshAccessToken()
+    return true
+  } catch {
+    return false
+  }
 }
 
 api.interceptors.response.use(
@@ -212,7 +234,6 @@ export interface ComplianceReport {
 // Giriş yanıtı: ya token çifti ya da MFA adımı (mfa_required + mfa_ticket).
 export interface LoginResult {
   access_token?: string
-  refresh_token?: string
   role?: string
   auth_method?: string
   mfa_required?: boolean
@@ -221,10 +242,9 @@ export interface LoginResult {
   recovery_codes?: string[]
 }
 
-// Token çiftini saklar (giriş, MFA, parola/MFA değişikliği sonrası taze oturum).
+// Access token'ı belleğe alır (refresh cookie'yi sunucu kurar); giriş, MFA, parola/MFA değişikliği sonrası.
 export function storeSession(d: LoginResult) {
-  if (d.access_token) localStorage.setItem('dlp_token', d.access_token)
-  if (d.refresh_token) localStorage.setItem('dlp_refresh', d.refresh_token)
+  if (d.access_token) accessToken = d.access_token
   if (d.role) localStorage.setItem('dlp_role', d.role)
 }
 
@@ -240,8 +260,9 @@ export const authAPI = {
       '/api/v1/auth/login', body)
   },
   // Sunucuda access+refresh jti'lerini iptal eder; hata olsa da çıkış yerelde yapılır.
-  logout: () =>
-    api.post('/api/v1/auth/logout', { refresh_token: localStorage.getItem('dlp_refresh') ?? '' }),
+  logout: () => api.post('/api/v1/auth/logout'),
+  // SSE için 30 sn geçerli tek kullanımlık bilet (access token URL'ye konmaz).
+  streamTicket: () => api.post<{ ticket: string }>('/api/v1/events/stream-ticket'),
 }
 
 export const agentsAPI = {

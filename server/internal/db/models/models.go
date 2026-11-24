@@ -126,6 +126,9 @@ type AuditLog struct {
 	IPAddress  string    `json:"ip_address"`
 	Details    string    `gorm:"type:text" json:"details"`
 	Timestamp  time.Time `gorm:"index" json:"timestamp"`
+	// PrevHash/Hash: SHA-256 hash zinciri (bkz. auditchain.go). Göç öncesi kayıtlarda boştur.
+	PrevHash string `gorm:"size:64" json:"prev_hash"`
+	Hash     string `gorm:"size:64" json:"hash"`
 }
 
 type AppSetting struct {
