@@ -312,6 +312,7 @@ func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 				PasswordHash: unusableHash(),
 				Role:         "viewer",
 				Active:       true,
+				AuthSource:   models.AuthSourceKerberos,
 			}
 			if err := h.db.Create(&user).Error; err != nil {
 				writeError(w, http.StatusInternalServerError, "kullanıcı oluşturulamadı")
@@ -324,6 +325,12 @@ func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if !user.Active {
 			writeError(w, http.StatusForbidden, "hesap devre dışı")
+			return
+		}
+		// Dizin kimliği yerel (parolalı) hesabı devralamaz (K1'in Kerberos karşılığı).
+		if user.AuthSource != models.AuthSourceKerberos && user.AuthSource != models.AuthSourceLDAP {
+			log.Warn().Str("username", username).Msg("Kerberos girişi reddedildi: aynı adlı yerel hesap")
+			writeError(w, http.StatusForbidden, "bu hesap Kerberos ile giriş yapamaz")
 			return
 		}
 		h.issueToken(w, r, &user, "kerberos")

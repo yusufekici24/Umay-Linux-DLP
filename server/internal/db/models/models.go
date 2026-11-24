@@ -142,7 +142,7 @@ type AdminUser struct {
 	PasswordHash string `gorm:"not null" json:"-"`
 	Role         string `gorm:"default:'analyst'" json:"role"`
 	Active       bool   `gorm:"default:true" json:"active"`
-	// AuthSource hesabın kimlik kaynağı: "local" (parolalı) | "ldap". Mevcut
+	// AuthSource hesabın kimlik kaynağı: "local" (parolalı) | "ldap" | "kerberos". Mevcut
 	// kayıtlar AutoMigrate ile "local" olur (LDAP'a düşme yalnızca "ldap" için).
 	AuthSource string     `gorm:"not null;default:'local'" json:"auth_source"`
 	LastLogin  *time.Time `json:"last_login"`
@@ -150,7 +150,10 @@ type AdminUser struct {
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
-const AuthSourceLDAP = "ldap"
+const (
+	AuthSourceLDAP     = "ldap"
+	AuthSourceKerberos = "kerberos"
+)
 
 func (u *AdminUser) BeforeCreate(tx *gorm.DB) error {
 	if u.ID == "" {

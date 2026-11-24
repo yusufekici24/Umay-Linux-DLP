@@ -137,6 +137,7 @@ var Rules = map[string]Rule{
 	"GET /api/v1/audit": {Level: AdminOnly},
 
 	"GET /api/v1/me":                   {Level: Personal},
+	"POST /api/v1/auth/logout":         {Level: Personal},
 	"GET /api/v1/rbac/roles":           {Level: AdminOnly},
 	"POST /api/v1/rbac/roles":          {Level: AdminOnly},
 	"PUT /api/v1/rbac/roles/{name}":    {Level: AdminOnly},
