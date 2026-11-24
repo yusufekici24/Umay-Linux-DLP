@@ -108,7 +108,7 @@ func notifyBody(action apitypes.Action, rule *apitypes.PolicyRule, details map[s
 		b.WriteString(loc)
 	}
 	b.WriteString("\nUygulanan işlem: ")
-	b.WriteString(actionOfficial(action))
+	b.WriteString(actionOfficial(action, details))
 	return b.String()
 }
 
@@ -147,10 +147,15 @@ func locationPhrase(details map[string]string) string {
 }
 
 // actionOfficial uygulanan eylemin kullanıcıya gösterilecek resmi karşılığı.
-func actionOfficial(action apitypes.Action) string {
+// block yalnızca dosya kanalında (yazıldıktan sonra karantina) uygulanır; diğer
+// kanallarda engelleme yoktur (docs/KANAL-DAVRANIS-MATRISI.md), metin bunu abartmaz.
+func actionOfficial(action apitypes.Action, details map[string]string) string {
 	switch action {
 	case apitypes.ActionBlock:
-		return "Erişim engellendi ve içerik karantinaya alındı."
+		if details["path"] != "" && details["source"] != "clipboard" {
+			return "Dosya karantinaya alındı ve yöneticiye bildirildi."
+		}
+		return "Bu işlem politika gereği yasaktır; kayıt altına alındı ve yöneticiye bildirildi."
 	case apitypes.ActionNotify:
 		return "İşlem kayıt altına alındı ve yöneticiye bildirildi."
 	case apitypes.ActionAlert:
