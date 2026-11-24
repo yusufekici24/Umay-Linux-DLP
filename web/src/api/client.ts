@@ -162,6 +162,7 @@ export interface User {
   email: string
   role: 'admin' | 'analyst' | 'viewer'
   active: boolean
+  mfa_enabled?: boolean
   created_at: string
 }
 
@@ -208,14 +209,34 @@ export interface ComplianceReport {
   iso27001: Record<string, string>
 }
 
+// Giriş yanıtı: ya token çifti ya da MFA adımı (mfa_required + mfa_ticket).
+export interface LoginResult {
+  access_token?: string
+  refresh_token?: string
+  role?: string
+  auth_method?: string
+  mfa_required?: boolean
+  mfa_ticket?: string
+  mfa_setup_required?: boolean
+  recovery_codes?: string[]
+}
+
+// Token çiftini saklar (giriş, MFA, parola/MFA değişikliği sonrası taze oturum).
+export function storeSession(d: LoginResult) {
+  if (d.access_token) localStorage.setItem('dlp_token', d.access_token)
+  if (d.refresh_token) localStorage.setItem('dlp_refresh', d.refresh_token)
+  if (d.role) localStorage.setItem('dlp_role', d.role)
+}
+
 export const authAPI = {
+  mfa: (ticket: string, code: string) => api.post<LoginResult>('/api/v1/auth/mfa', { ticket, code }),
   
   
   login: async (username: string, password: string) => {
     const { encryptCredentials } = await import('./crypto')
     const enc = await encryptCredentials(username, password)
     const body = enc ? { enc } : { username, password }
-    return api.post<{ access_token: string; refresh_token: string; role: string; auth_method: string }>(
+    return api.post<LoginResult>(
       '/api/v1/auth/login', body)
   },
   // Sunucuda access+refresh jti'lerini iptal eder; hata olsa da çıkış yerelde yapılır.
@@ -548,10 +569,18 @@ export interface MeResponse {
   username: string
   role: string
   screens: string[]
+  mfa_enabled?: boolean
+  auth_source?: string
+  mfa_setup_required?: boolean
 }
 
 export const meAPI = {
   get: () => api.get<MeResponse>('/api/v1/me'),
+  mfaSetup: () => api.post<{ secret: string; uri: string }>('/api/v1/me/mfa/setup'),
+  mfaEnable: (code: string) => api.post<LoginResult>('/api/v1/me/mfa/enable', { code }),
+  mfaDisable: (password: string, code: string) => api.post<LoginResult>('/api/v1/me/mfa/disable', { password, code }),
+  changePassword: (old_password: string, new_password: string) =>
+    api.post<LoginResult>('/api/v1/me/password', { old_password, new_password }),
 }
 
 export interface RBACRole {
@@ -579,7 +608,7 @@ export const rbacAPI = {
 
 export const kerberosAPI = {
   
-  login: () => api.get<{ access_token: string; refresh_token: string; role: string; auth_method: string }>(
+  login: () => api.get<LoginResult>(
     '/api/v1/auth/kerberos', { withCredentials: true }),
   status: () => api.get<{ keytab_loaded: boolean; ready: boolean; source: string }>('/api/v1/auth/kerberos/status'),
   uploadKeytab: (keytabB64: string) =>
@@ -620,6 +649,7 @@ export const usersAPI = {
   update: (id: string, data: Partial<User & { password: string }>) =>
     api.patch<User>(`/api/v1/users/${id}`, data),
   delete: (id: string) => api.delete(`/api/v1/users/${id}`),
+  mfaReset: (id: string) => api.post(`/api/v1/users/${id}/mfa/reset`),
 }
 
 export const settingsAPI = {

@@ -205,6 +205,8 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "agent_log_buffer_mb", Value: "1024"},
 		{Key: "agent_heartbeat_interval_sec", Value: "60"},
 		{Key: "session_timeout_min", Value: "60"},
+		{Key: "password_min_length", Value: "12"},
+		{Key: "mfa_required_for_admin", Value: "false"},
 		{Key: "max_events_per_page", Value: "100"},
 		{Key: "alert_retention_days", Value: "365"},
 		{Key: "event_retention_days", Value: "365"},

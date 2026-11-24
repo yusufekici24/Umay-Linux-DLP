@@ -98,13 +98,17 @@ func main() {
 	// Token iptal listesi (Redis + bellek) ve kullanıcı var/aktif/rol kontrolü (≤30 sn önbellek).
 	guard := auth.NewGuard(redisClient, func(id string) (auth.UserState, error) {
 		var u models.AdminUser
-		if err := gormDB.Select("role", "active").First(&u, "id = ?", id).Error; err != nil {
+		if err := gormDB.Select("role", "active", "tokens_valid_after").First(&u, "id = ?", id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return auth.UserState{}, auth.ErrUserNotFound
 			}
 			return auth.UserState{}, err
 		}
-		return auth.UserState{Role: u.Role, Active: u.Active}, nil
+		st := auth.UserState{Role: u.Role, Active: u.Active}
+		if u.TokensValidAfter != nil {
+			st.TokensValidAfter = *u.TokensValidAfter
+		}
+		return st, nil
 	})
 	jwtMgr.SetGuard(guard)
 
@@ -322,6 +326,13 @@ func main() {
 	adminMux := http.NewServeMux()
 
 	adminMux.Handle("POST /api/v1/auth/login", loginRateLimiter(http.HandlerFunc(authHandler.Login)))
+
+	adminMux.Handle("POST /api/v1/auth/mfa", loginRateLimiter(http.HandlerFunc(authHandler.MFALogin)))
+	adminMux.Handle("POST /api/v1/me/password", jwtMiddleware(http.HandlerFunc(authHandler.ChangePassword)))
+	adminMux.Handle("POST /api/v1/me/mfa/setup", jwtMiddleware(http.HandlerFunc(authHandler.MFASetup)))
+	adminMux.Handle("POST /api/v1/me/mfa/enable", jwtMiddleware(http.HandlerFunc(authHandler.MFAEnable)))
+	adminMux.Handle("POST /api/v1/me/mfa/disable", jwtMiddleware(http.HandlerFunc(authHandler.MFADisable)))
+	adminMux.Handle("POST /api/v1/users/{id}/mfa/reset", jwtMiddleware(http.HandlerFunc(userHandler.MFAReset)))
 
 	adminMux.Handle("POST /api/v1/auth/refresh", auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh)))
 	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(http.HandlerFunc(authHandler.Logout)))

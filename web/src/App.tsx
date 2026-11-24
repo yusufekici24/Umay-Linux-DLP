@@ -15,6 +15,7 @@ import Rollouts from './pages/Rollouts'
 import Reports from './pages/Reports'
 import Users from './pages/Users'
 import Settings from './pages/Settings'
+import Profile from './pages/Profile'
 import SystemHealth from './pages/SystemHealth'
 import Performance from './pages/Performance'
 
@@ -62,6 +63,7 @@ export default function App() {
           <Route path="/rollouts"   element={<ProtectedRoute screen="rollouts"><Rollouts /></ProtectedRoute>} />
           <Route path="/reports"    element={<ProtectedRoute screen="reports"><Reports /></ProtectedRoute>} />
           <Route path="/users"      element={<ProtectedRoute screen="users"><Users /></ProtectedRoute>} />
+          <Route path="/profile"    element={<ProtectedRoute><Profile /></ProtectedRoute>} />
           <Route path="/settings"   element={<ProtectedRoute screen="settings"><Settings /></ProtectedRoute>} />
           <Route path="/system"     element={<ProtectedRoute screen="system"><SystemHealth /></ProtectedRoute>} />
           <Route path="/performance" element={<ProtectedRoute screen="performance"><Performance /></ProtectedRoute>} />
