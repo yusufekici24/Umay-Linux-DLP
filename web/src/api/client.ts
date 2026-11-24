@@ -74,7 +74,7 @@ export interface Agent {
   hardware_id: string
   os_version: string
   agent_version: string
-  status: 'active' | 'inactive' | 'blocked' | 'revoked'
+  status: 'active' | 'inactive' | 'blocked' | 'revoked' | 'pending_approval' | 'enrolled'
   group_id: number | null
   group?: AgentGroup | null
   last_seen: string
@@ -238,6 +238,8 @@ export const agentsAPI = {
   reportHealth: (id: string) => api.post(`/api/v1/agents/${id}/report-health`),
   restartAll: () => api.post<{ command_id: string; connected_count: number; delivered_count: number }>('/api/v1/agents/restart-all'),
   getHealth: (id: string) => api.get(`/api/v1/agents/${id}/health`),
+  // Aynı hardware_id başka sertifikayla gelen kaydı onayla
+  approve:  (id: string) => api.post<{ status: string; agent_id: string }>(`/api/v1/agents/${id}/approve`),
   // Sertifika iptal (CRL)
   revoke:   (id: string, reason: string) => api.post<{ status: string; serial: string }>(`/api/v1/agents/${id}/revoke`, { reason }),
   unrevoke: (id: string) => api.post<{ status: string }>(`/api/v1/agents/${id}/unrevoke`),

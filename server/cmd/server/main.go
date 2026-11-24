@@ -212,7 +212,7 @@ func main() {
 	// Zamanlanmış özet raporlarını (günlük/haftalık) e-posta ile gönderir.
 	worker.NewScheduledReportWorker(gormDB, notifier).Start(ctx)
 
-	caCert, caKey, err := loadCAForEnrollment(cfg.TLS.CACertPath, cfg.TLS.CAKeyPath)
+	rootCert, caCert, caKey, err := loadCAForEnrollment(cfg.TLS.CACertPath, cfg.TLS.IntermediateCertPath, cfg.TLS.CAKeyPath)
 	if err != nil {
 		log.Warn().Err(err).Msg("CA anahtar çifti yüklenemedi, enrollment devre dışı")
 	}
@@ -267,7 +267,7 @@ func main() {
 	}
 	licenseHandler := api.NewLicenseHandler(gormDB, licenseMgr)
 
-	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey).WithLicense(licenseMgr)
+	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey).WithRoot(rootCert).WithLicense(licenseMgr)
 	agentDebPath := os.Getenv("AGENT_DEB_PATH")
 	if agentDebPath == "" {
 		agentDebPath = "/opt/dlp-server/agent/dlp-agent.deb"
@@ -294,8 +294,11 @@ func main() {
 
 	agentAuth := auth.AgentAuth(func(serial string) (string, error) {
 		var agent models.Agent
-		if err := gormDB.Select("id").Where("cert_serial = ?", serial).First(&agent).Error; err != nil {
+		if err := gormDB.Select("id", "status").Where("cert_serial = ?", serial).First(&agent).Error; err != nil {
 			return "", err
+		}
+		if !api.AgentMayCall(agent.Status) {
+			return "", fmt.Errorf("ajan durumu izin vermiyor: %s", agent.Status)
 		}
 		return agent.ID, nil
 	})
@@ -361,6 +364,7 @@ func main() {
 	adminMux.Handle("GET /api/v1/agents/{id}/health", jwtMiddleware(http.HandlerFunc(agentHandler.GetHealth)))
 	adminMux.Handle("PATCH /api/v1/agents/{id}/group", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.AssignAgent))))
 	// Sertifika iptal (CRL)
+	adminMux.Handle("POST /api/v1/agents/{id}/approve", jwtMiddleware(requireAdmin(http.HandlerFunc(agentHandler.Approve))))
 	adminMux.Handle("POST /api/v1/agents/{id}/revoke", jwtMiddleware(requireAdmin(http.HandlerFunc(revocationHandler.Revoke))))
 	adminMux.Handle("POST /api/v1/agents/{id}/unrevoke", jwtMiddleware(requireAdmin(http.HandlerFunc(revocationHandler.Unrevoke))))
 	adminMux.Handle("GET /api/v1/crl.pem", jwtMiddleware(http.HandlerFunc(revocationHandler.ServeCRL)))
@@ -622,25 +626,42 @@ func loadRSAPrivateKey(path string) (*rsa.PrivateKey, error) {
 	return rsaKey, nil
 }
 
-func loadCAForEnrollment(caCertPath, caKeyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certData, err := os.ReadFile(caCertPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("CA cert okunamadı: %w", err)
+// loadCAForEnrollment imzalayıcıyı yükler. intermCertPath boşsa eski kurulum:
+// kök CA doğrudan imzalar. Doluysa keyPath ara CA anahtarıdır ve imzalayan ara
+// CA olur; kök yalnızca güven çapası (ajanlara dağıtılan ca.crt) olarak döner.
+// Dönüş: kök, imzalayan sertifika, imzalayan anahtar.
+func loadCAForEnrollment(caCertPath, intermCertPath, keyPath string) (root, issuer *x509.Certificate, key *rsa.PrivateKey, err error) {
+	if root, err = loadCertFile(caCertPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("CA cert: %w", err)
 	}
-	block, _ := pem.Decode(certData)
-	if block == nil {
-		return nil, nil, fmt.Errorf("CA cert PEM decode hatası")
+	issuer = root
+	if intermCertPath != "" {
+		if issuer, err = loadCertFile(intermCertPath); err != nil {
+			return nil, nil, nil, fmt.Errorf("ara CA cert: %w", err)
+		}
+		if err = issuer.CheckSignatureFrom(root); err != nil {
+			return nil, nil, nil, fmt.Errorf("ara CA kök tarafından imzalanmamış: %w", err)
+		}
 	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("CA cert parse hatası: %w", err)
+	if key, err = loadRSAPrivateKey(keyPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("CA key yüklenemedi: %w", err)
 	}
+	if pub, ok := issuer.PublicKey.(*rsa.PublicKey); !ok || !pub.Equal(&key.PublicKey) {
+		return nil, nil, nil, fmt.Errorf("CA anahtarı imzalayan sertifikayla eşleşmiyor")
+	}
+	return root, issuer, key, nil
+}
 
-	caKey, err := loadRSAPrivateKey(caKeyPath)
+func loadCertFile(path string) (*x509.Certificate, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("CA key yüklenemedi: %w", err)
+		return nil, fmt.Errorf("okunamadı: %w", err)
 	}
-	return caCert, caKey, nil
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, fmt.Errorf("PEM decode hatası")
+	}
+	return x509.ParseCertificate(block.Bytes)
 }
 
 func loadRSAPublicKey(path string) (*rsa.PublicKey, error) {

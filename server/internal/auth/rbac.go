@@ -58,6 +58,7 @@ var Rules = map[string]Rule{
 	"GET /api/v1/crl.pem":                         {Read, s("agents")},
 	"DELETE /api/v1/agents/{id}":                  {Level: AdminOnly},
 	"PATCH /api/v1/agents/{id}/group":             {Level: AdminOnly},
+	"POST /api/v1/agents/{id}/approve":            {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/revoke":             {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/unrevoke":           {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/restart":            {Level: AdminOnly},

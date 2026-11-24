@@ -1,6 +1,9 @@
 package models
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 
@@ -227,15 +230,36 @@ type FileFingerprint struct {
 	CreatedAt   time.Time       `json:"created_at"`
 }
 
+// EnrollmentToken: Token sütunu ham token'ı DEĞİL, SHA-256 özetini (hex) tutar
+// (Hashed=true). Ham değer yalnızca oluşturulurken bir kez gösterilir.
 type EnrollmentToken struct {
 	ID          string    `gorm:"type:uuid;primaryKey" json:"id"`
-	Token       string    `gorm:"not null;uniqueIndex" json:"token"`
+	Token       string    `gorm:"not null;uniqueIndex" json:"-"`
+	Hashed      bool      `gorm:"not null;default:false" json:"-"`
 	Description string    `json:"description"`
 	MaxUses     int       `gorm:"default:1" json:"max_uses"`
 	UsedCount   int       `gorm:"default:0" json:"used_count"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	CreatedBy   string    `json:"created_by"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Toplu kayıt (agent paketi) token'ları: her paket indirmede yeni üretilir.
+const (
+	MassEnrollDescription = "mass-enrollment"
+	MassEnrollTTL         = 30 * 24 * time.Hour
+	MassEnrollMaxUses     = 100
+)
+
+// HashEnrollmentToken ham token'ın DB'de saklanan hex SHA-256 özetini döner.
+func HashEnrollmentToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// TokenMatches ham token'ı saklı özetle sabit zamanlı karşılaştırır.
+func (t *EnrollmentToken) TokenMatches(raw string) bool {
+	return subtle.ConstantTimeCompare([]byte(t.Token), []byte(HashEnrollmentToken(raw))) == 1
 }
 
 func (t *EnrollmentToken) BeforeCreate(tx *gorm.DB) error {
