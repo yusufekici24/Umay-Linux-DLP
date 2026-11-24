@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -290,20 +291,31 @@ func (m *ProcessMonitor) cleanOldPIDs() {
 	}
 }
 
+// maskRules komut satırındaki parola/jeton değerlerini "***" ile değiştirir.
+// Sıra önemlidir; her kural değerin önündeki kısmı ($1) korur.
+var maskRules = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	// scheme://user:pass@host
+	{regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]*):[^\s@/]+@`), "${1}:***@"},
+	// Authorization: Bearer x / Basic x, X-Api-Key: x
+	{regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest)\s+)?|x-api-key\s*:\s*|x-auth-token\s*:\s*)[^\s"']+`), "${1}***"},
+	// PASSWORD=x, DB_TOKEN=x, APP_SECRET=x (ve --password=x)
+	{regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:password|passwd|token|secret|api_?key|access_?key|private_?key)[A-Za-z0-9_]*=)("[^"]*"|'[^']*'|\S+)`), "${1}***"},
+	// --password x, --passwd=x, --token x, --secret, --api-key, -key
+	{regexp.MustCompile(`(?i)(--?(?:password|passwd|pass|pwd|token|secret|api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|key)(?:=|\s+))("[^"]*"|'[^']*'|\S+)`), "${1}***"},
+	// curl -u user:pass / --user user:pass / --proxy-user
+	{regexp.MustCompile(`(?i)((?:^|\s)(?:-u\s*|--(?:proxy-)?user(?:=|\s+))["']?[^\s:"']+:)("[^"]*"|'[^']*'|[^\s"']+)`), "${1}***"},
+	// sshpass -p x
+	{regexp.MustCompile(`(\bsshpass\b[^|;&]*?\s-p\s+)("[^"]*"|'[^']*'|\S+)`), "${1}***"},
+	// mysql -psecret (bitişik)
+	{regexp.MustCompile(`((?:^|\s)-p)\S+`), "${1}***"},
+}
+
 func maskSensitiveArgs(cmdline string) string {
-	masked := cmdline
-	sensitiveFlags := []string{"-p", "--password", "-P", "--pass", "--secret", "-key"}
-	for _, flag := range sensitiveFlags {
-		idx := strings.Index(masked, flag+" ")
-		if idx != -1 {
-			start := idx + len(flag) + 1
-			end := strings.Index(masked[start:], " ")
-			if end == -1 {
-				masked = masked[:start] + "***"
-			} else {
-				masked = masked[:start] + "***" + masked[start+end:]
-			}
-		}
+	for _, r := range maskRules {
+		cmdline = r.re.ReplaceAllString(cmdline, r.repl)
 	}
-	return masked
+	return cmdline
 }
