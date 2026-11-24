@@ -196,14 +196,57 @@ if ! need_file "$CERT_DIR/server.crt" && ! need_file "$CERT_DIR/server.key" \
     SRV_CRT_OK=1
 fi
 
-if need_file "$CERT_DIR/ca.crt" || need_file "$CERT_DIR/ca.key"; then
-    openssl genrsa -out "$CERT_DIR/ca.key" 4096 2>/dev/null
-    openssl req -new -x509 -days 3650 -key "$CERT_DIR/ca.key" -out "$CERT_DIR/ca.crt" \
-        -subj "/CN=LinuxDLP-CA/O=LinuxDLP/C=TR" 2>/dev/null
-    ok "CA sertifikası oluşturuldu"
+# PKI: kök CA (10 yıl, yalnızca ara CA imzalamak için) + kökten imzalı ara CA
+# (2 yıl, pathlen:0). Servis YALNIZCA ara CA anahtarını kullanır; kök anahtar
+# root:root 0600 kalır ve operatör tarafından çevrimdışı saklanmalıdır.
+ROOT_CRT="$CERT_DIR/ca.crt"; ROOT_KEY="$CERT_DIR/ca.key"
+INT_CRT="$CERT_DIR/interm.crt"; INT_KEY="$CERT_DIR/interm.key"
+NEED_INT=0
+
+if [ "$FRESH" = 1 ] || [ ! -f "$ROOT_CRT" ]; then
+    openssl genrsa -out "$ROOT_KEY" 4096 2>/dev/null
+    openssl req -new -x509 -days 3650 -sha256 -key "$ROOT_KEY" -out "$ROOT_CRT" \
+        -subj "/CN=LinuxDLP-CA/O=LinuxDLP/C=TR" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+    ok "Kök CA sertifikası oluşturuldu"
     SRV_CRT_OK=0
+    NEED_INT=1
+    rm -f "$INT_CRT" "$INT_KEY"
+elif [ ! -f "$ROOT_KEY" ] && { [ ! -f "$INT_CRT" ] || [ ! -f "$INT_KEY" ]; }; then
+    # Kök yeniden üretilirse tüm kayıtlı ajanlar bozulur; bu yüzden durulur.
+    error "Kök CA anahtarı ($ROOT_KEY) yok ve ara CA da kurulu değil. Çevrimdışı yedekten ca.key dosyasını geri koyup betiği tekrar çalıştırın."
 else
-    info "Mevcut CA korunuyor"
+    info "Mevcut kök CA korunuyor"
+fi
+
+if [ ! -f "$INT_CRT" ] || [ ! -f "$INT_KEY" ]; then
+    NEED_INT=1   # eski kurulum (yalnızca kök CA) → ara CA mevcut kökten üretilir
+elif ! openssl x509 -checkend 2592000 -noout -in "$INT_CRT" >/dev/null 2>&1; then
+    NEED_INT=1   # ara CA 30 gün içinde doluyor → aynı anahtarla yenilenir
+fi
+
+if [ "$NEED_INT" = 1 ]; then
+    [ -f "$ROOT_KEY" ] || error "Ara CA üretilemiyor/yenilenemiyor: kök anahtar ($ROOT_KEY) gerekli. Çevrimdışı yedekten geçici olarak geri koyun."
+    [ -f "$INT_KEY" ] || openssl genrsa -out "$INT_KEY" 4096 2>/dev/null
+    INT_TMP=$(mktemp -d)
+    cat > "$INT_TMP/int.cnf" << 'EOF'
+[v3_int]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+EOF
+    openssl req -new -key "$INT_KEY" -out "$INT_TMP/int.csr" \
+        -subj "/CN=LinuxDLP-Intermediate-CA/O=LinuxDLP/C=TR" 2>/dev/null
+    openssl x509 -req -sha256 -days 730 -in "$INT_TMP/int.csr" \
+        -CA "$ROOT_CRT" -CAkey "$ROOT_KEY" -CAcreateserial \
+        -extfile "$INT_TMP/int.cnf" -extensions v3_int \
+        -out "$INT_CRT" 2>/dev/null
+    rm -rf "$INT_TMP"
+    ok "Ara CA sertifikası oluşturuldu/yenilendi (2 yıl, pathlen:0)"
+else
+    info "Mevcut ara CA korunuyor"
 fi
 
 if [ "$SRV_CRT_OK" = 1 ]; then
@@ -233,12 +276,14 @@ openssl req -new -key "$CERT_DIR/server.key" -out /tmp/dlp-server.csr \
     -config /tmp/dlp-san.cnf 2>/dev/null
 openssl x509 -req -days 365 \
     -in /tmp/dlp-server.csr \
-    -CA "$CERT_DIR/ca.crt" \
-    -CAkey "$CERT_DIR/ca.key" \
+    -CA "$INT_CRT" \
+    -CAkey "$INT_KEY" \
     -CAcreateserial \
     -extfile /tmp/dlp-san.cnf \
     -extensions v3_req \
     -out "$CERT_DIR/server.crt" 2>/dev/null
+# Zincir dosyası: yaprak + ara CA (ajanlar yalnızca kök CA'ya güvenir).
+cat "$INT_CRT" >> "$CERT_DIR/server.crt"
 rm -f /tmp/dlp-san.cnf /tmp/dlp-server.csr
 ok "Server TLS sertifikası oluşturuldu (SAN: $HOSTNAME, $SERVER_IP)"
 fi
@@ -292,7 +337,8 @@ HOST=0.0.0.0
 # Ayrı dinleme adresi (isteğe bağlı; boşsa HOST): ADMIN_LISTEN=10.0.0.5  AGENT_LISTEN=0.0.0.0
 
 TLS_CA_CERT=$CERT_DIR/ca.crt
-TLS_CA_KEY=$CERT_DIR/ca.key
+TLS_INTERMEDIATE_CERT=$CERT_DIR/interm.crt
+TLS_CA_KEY=$CERT_DIR/interm.key
 TLS_SERVER_CERT=$CERT_DIR/server.crt
 TLS_SERVER_KEY=$CERT_DIR/server.key
 JWT_PRIVATE_KEY=$CERT_DIR/jwt_private.pem
@@ -328,6 +374,10 @@ SYSLOG_ADDRESS=localhost:514
 EOF
 
 fi
+# Eski kurulumlar (config.env korunmuş olsa da): servis kök değil ara CA anahtarını kullansın.
+set_env() { if grep -q "^$1=" "$ENV_FILE"; then sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; else echo "$1=$2" >> "$ENV_FILE"; fi; }
+set_env TLS_INTERMEDIATE_CERT "$CERT_DIR/interm.crt"
+set_env TLS_CA_KEY "$CERT_DIR/interm.key"
 ok "config.env hazır: $ENV_FILE"
 
 if [ -f "$BINARY" ]; then
@@ -421,6 +471,13 @@ chmod 750 "$CONF_DIR" "$CERT_DIR"
 chmod 640 "$ENV_FILE"
 chmod 640 "$CERT_DIR"/*.key "$CERT_DIR"/*.pem 2>/dev/null || true
 chmod 644 "$CERT_DIR"/*.crt 2>/dev/null || true
+# Kök CA anahtarı servise AÇIK DEĞİL: yalnızca root okuyabilir.
+if [ -f "$CERT_DIR/ca.key" ]; then
+    chown root:root "$CERT_DIR/ca.key"
+    chmod 600 "$CERT_DIR/ca.key"
+    warn "KÖK CA ANAHTARI $CERT_DIR/ca.key: çevrimdışı (şifreli USB/kasa) yedekleyin ve SUNUCUDAN KALDIRIN."
+    warn "Servis ca.key'e ihtiyaç duymaz; yalnızca ara CA yenilemek (2 yılda bir) için geçici olarak geri koyulur."
+fi
 chown -R dlp-server:dlp-server "$DATA_DIR" "$LOG_DIR"
 chmod 750 "$DATA_DIR" "$LOG_DIR"
 
@@ -442,7 +499,7 @@ log "Agent sertifika üretme betiği oluşturuluyor..."
 cat > /usr/local/bin/dlp-new-agent-cert << HEREDOC
 #!/bin/bash
 # Kullanım: sudo dlp-new-agent-cert <hostname>
-# Agent için CA ile imzalanmış TLS sertifikası üretir.
+# Agent için ara CA ile imzalanmış TLS sertifikası (yaprak+ara zinciri) üretir.
 set -e
 AGENT_HOSTNAME="\${1:-agent-\$(hostname -s)}"
 CERT_DIR="$CERT_DIR"
@@ -453,10 +510,12 @@ openssl req -new -key "\$OUT_DIR/agent.key" -out "\$OUT_DIR/agent.csr" \\
     -subj "/CN=\$AGENT_HOSTNAME/O=LinuxDLP/C=TR" 2>/dev/null
 openssl x509 -req -days 365 \\
     -in "\$OUT_DIR/agent.csr" \\
-    -CA "\$CERT_DIR/ca.crt" \\
-    -CAkey "\$CERT_DIR/ca.key" \\
+    -CA "\$CERT_DIR/interm.crt" \\
+    -CAkey "\$CERT_DIR/interm.key" \\
     -CAcreateserial \\
     -out "\$OUT_DIR/agent.crt" 2>/dev/null
+# Zincir: yaprak + ara CA (ajan kök CA'ya güvenir)
+cat "\$CERT_DIR/interm.crt" >> "\$OUT_DIR/agent.crt"
 cp "\$CERT_DIR/ca.crt" "\$OUT_DIR/"
 rm "\$OUT_DIR/agent.csr"
 chmod 600 "\$OUT_DIR/agent.key"

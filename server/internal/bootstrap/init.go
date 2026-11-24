@@ -114,36 +114,28 @@ func ensureAdmin(db *gorm.DB) error {
 	return nil
 }
 
+// ensureMassEnrollmentToken eski düz metin token kayıtlarını özete çevirir ve
+// düz metin kopyalarını siler. Artık açılışta token üretilmez: paket indirilirken
+// (api/agent_package.go) kısa ömürlü toplu token oluşturulur.
 func ensureMassEnrollmentToken(db *gorm.DB) error {
-	var s models.AppSetting
-	err := db.Where("key = ?", "mass_enrollment_token").First(&s).Error
-	if err == nil && s.Value != "" {
-		return nil
+	// Eski toplu token süresiz/sınırsızdı ve düz metin dağıtılmış olabilir:
+	// 30 gün / 100 kullanıma indirilir (eski paketler bir süre daha çalışır).
+	if err := db.Exec(`UPDATE enrollment_tokens
+		SET max_uses = ?, expires_at = LEAST(expires_at, ?)
+		WHERE hashed = false AND description LIKE ? AND (max_uses < 0 OR max_uses > ? OR expires_at > ?)`,
+		models.MassEnrollMaxUses, time.Now().UTC().Add(models.MassEnrollTTL),
+		models.MassEnrollDescription+"%", models.MassEnrollMaxUses, time.Now().UTC().Add(models.MassEnrollTTL)).Error; err != nil {
+		return fmt.Errorf("eski toplu token sınırlandırılamadı: %w", err)
 	}
-
-	token, err := randomHex(32)
-	if err != nil {
-		return err
+	// Düz metin → SHA-256 (hex); tek ifade, tekrar çalıştırması zararsız.
+	if err := db.Exec(`UPDATE enrollment_tokens
+		SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex'), hashed = true
+		WHERE hashed = false`).Error; err != nil {
+		return fmt.Errorf("enrollment token özet göçü başarısız: %w", err)
 	}
-
-	et := models.EnrollmentToken{
-		Token:       token,
-		Description: "mass-enrollment (otomatik üretildi)",
-		MaxUses:     -1,
-		ExpiresAt:   time.Now().UTC().Add(10 * 365 * 24 * time.Hour),
-		CreatedBy:   "system",
+	if err := db.Where("key = ?", "mass_enrollment_token").Delete(&models.AppSetting{}).Error; err != nil {
+		return fmt.Errorf("düz metin toplu token ayarı silinemedi: %w", err)
 	}
-	if err := db.Create(&et).Error; err != nil {
-		return fmt.Errorf("mass enrollment token DB'e yazılamadı: %w", err)
-	}
-
-	setting := models.AppSetting{Key: "mass_enrollment_token", Value: token}
-	if createErr := db.Create(&setting).Error; createErr != nil {
-
-		db.Model(&models.AppSetting{}).Where("key = ?", "mass_enrollment_token").Update("value", token)
-	}
-
-	log.Info().Msg("mass enrollment token oluşturuldu")
 	return nil
 }
 

@@ -53,10 +53,13 @@ type JWTConfig struct {
 }
 
 type TLSConfig struct {
-	CACertPath     string
-	CAKeyPath      string
-	ServerCertPath string
-	ServerKeyPath  string
+	CACertPath string
+	CAKeyPath  string
+	// IntermediateCertPath: ara CA sertifikası. Doluysa CAKeyPath ara CA'nın
+	// anahtarıdır (kök anahtar sunucuda bulunmaz); CACertPath yalnızca kök CA'dır.
+	IntermediateCertPath string
+	ServerCertPath       string
+	ServerKeyPath        string
 }
 
 type OpenSearchConfig struct {
@@ -127,10 +130,11 @@ func Load() (*Config, error) {
 			PublicKeyPath:  env("JWT_PUBLIC_KEY", "certs/jwt_public.pem"),
 		},
 		TLS: TLSConfig{
-			CACertPath:     env("TLS_CA_CERT", "certs/ca.crt"),
-			CAKeyPath:      env("TLS_CA_KEY", "certs/ca.key"),
-			ServerCertPath: env("TLS_SERVER_CERT", "certs/server.crt"),
-			ServerKeyPath:  env("TLS_SERVER_KEY", "certs/server.key"),
+			CACertPath:           env("TLS_CA_CERT", "certs/ca.crt"),
+			CAKeyPath:            env("TLS_CA_KEY", "certs/ca.key"),
+			IntermediateCertPath: env("TLS_INTERMEDIATE_CERT", ""),
+			ServerCertPath:       env("TLS_SERVER_CERT", "certs/server.crt"),
+			ServerKeyPath:        env("TLS_SERVER_KEY", "certs/server.key"),
 		},
 		Notify: NotifyConfig{
 			EmailEnabled:     envBool("EMAIL_ENABLED", false),
