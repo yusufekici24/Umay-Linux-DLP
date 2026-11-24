@@ -22,11 +22,11 @@ const (
 
 // JustifyRequest kullanıcıya gösterilecek gerekçe istemi.
 type JustifyRequest struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Path    string `json:"path,omitempty"`
-	Time    string `json:"time"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Path  string `json:"path,omitempty"`
+	Time  string `json:"time"`
 }
 
 // JustifyResponse kullanıcının verdiği yanıt (daemon yazar, ajan okur).

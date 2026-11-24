@@ -33,7 +33,7 @@ function ProtectedRoute({ children, screen }: { children: React.ReactNode; scree
   if (!token) return <Navigate to="/login" replace />
 
   const role = localStorage.getItem('dlp_role')
-  let screens: string[] = []
+  let screens: string[]
   try { screens = JSON.parse(localStorage.getItem('dlp_screens') ?? '[]') } catch { screens = [] }
 
   

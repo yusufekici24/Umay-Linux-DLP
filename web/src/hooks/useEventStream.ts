@@ -9,7 +9,7 @@ const BASE = import.meta.env.VITE_API_URL ?? ''
 export function useEventStream(onEvent: (e: DLPEvent) => void, enabled = true) {
   const [connected, setConnected] = useState(false)
   const cbRef = useRef(onEvent)
-  cbRef.current = onEvent
+  useEffect(() => { cbRef.current = onEvent })
 
   useEffect(() => {
     if (!enabled) return

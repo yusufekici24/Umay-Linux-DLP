@@ -82,6 +82,7 @@ export interface Alert {
 export interface PolicyExclusion {
   type: 'path' | 'pattern' | 'process'
   value: string
+  label?: string
 }
 
 export interface Policy {
