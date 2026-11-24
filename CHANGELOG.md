@@ -17,6 +17,74 @@ binary'ye gömülür ve `.deb` paket sürümüne yansır.
 
 ---
 
+## [1.3.0] — 2026-11-24
+
+Faz 2 sıkılaştırma sürümü (gerçek önleme, imzalı kontrol kanalı, oturum, yedekleme).
+
+### Güvenlik
+
+- **İmzalı kontrol kanalı (O12).** Sunucu ayrı bir Ed25519 kontrol anahtarıyla
+  (`/var/lib/dlp-server/control_sign.key`) politika zarfını ve tüm ajan
+  komutlarını (hedef `agent_id` + zaman damgalı) imzalar; ajan anahtarı ilk
+  kayıtta sabitler (TOFU) ve imzasız/yanlış imzalı/başka ajana ait içeriği
+  uygulamaz. Politika sürümü ajanda monoton ve kalıcı (eski politikayla geri
+  alma reddedilir); komut replay listesi diske kalıcı. Opsiyonel yerel taban
+  (`policy.min_rules`, `policy.baseline_file`): kuralları boşaltan politikaya
+  karşı.
+- **Güvenli güncelleme (O11).** Ajan doğrulanmış binary'yi yalnızca hazırlar;
+  root yetkili ayrı `dlp-agent-updater` (systemd path + oneshot) imzayı ve
+  sürümü yeniden doğrular, **sürüm düşürmeyi reddeder**, atomik yerleştirir,
+  60 sn sağlık kontrolü başarısızsa geri alır. Panel uzaktan güncellemesi artık
+  `ProtectSystem=strict` altında çalışıyor.
+- **Panel oturumu (O16).** Refresh token yalnızca `HttpOnly; Secure;
+  SameSite=Strict` cookie'de; access token yalnızca bellekte (localStorage'da
+  token yok). Cookie'li uçlarda `Origin`/`Sec-Fetch-Site` kontrolü. Canlı akış
+  30 sn'lik tek kullanımlık biletle açılıyor (`?access_token=` kaldırıldı);
+  logout/pasifleştirmede açık akış kapanıyor.
+- **Audit bütünlüğü.** `audit_logs` SHA-256 hash zinciri (advisory lock ile
+  sıralı), `GET /api/v1/audit/verify` ilk kırık kaydı raporlar
+  (`docs/OTURUM-VE-AUDIT.md`).
+- **OpenSearch güvenliği.** `install-server.sh --opensearch-secure`: güvenlik
+  eklentisi açık, TLS (ara CA), yalnızca olay indekslerine yetkili `dlp_server`
+  kullanıcısı.
+
+### Eklendi
+
+- **USB aygıt denetimi.** Ayarlar → Özellikler: `off | audit |
+  block_unlisted | readonly_unlisted` + `vid:pid[:serial]` izin listesi;
+  listede olmayan aygıt sysfs `authorized=0` ile bağlanmaz ya da salt okunur
+  yapılır.
+- **USB yazma engeli (fanotify).** `usb_write=block` iken çıkarılabilir
+  medyaya yazma amaçlı açmalar yazılmadan önce reddedilir (içerikten bağımsız;
+  içerik tabanlı yazma-öncesi engelleme fanotify ile mümkün değildir).
+  Zaman aşımı/çözülemeyen açma için `fanotify_fail: open|closed`.
+- **Yazıcı.** `block` kuralı eşleşen CUPS işi iptal ediliyor (`cancel`;
+  ajan `lpadmin` grubuna ekleniyor).
+- **Yedekleme ve felaket kurtarma (O23).** `dlp-backup.sh` (pg_dump + config +
+  veri dizini, age ya da openssl ile şifreli, SHA-256, saklama süresi),
+  `dlp-restore.sh`, `dlp-backup.timer` (opt-in: `install-server.sh --backup`),
+  `docs/FELAKET-KURTARMA.md`. Kök CA anahtarı varsayılan olarak yedeğe girmez.
+
+### Opus doğrulamasında düzeltilenler
+
+- Ajan unit'inde `~@privileged` fanotify çağrılarını da engelliyordu (USB yazma
+  engeli sahada kurulamazdı); `fanotify_init`/`fanotify_mark` geri açıldı.
+- İmzalı politika zarfı ≤1.2.x ajanlara gitseydi boş kural setiyle
+  körleşirlerdi; zarf artık `?signed=1` ile isteniyor, eski ajanlar geçiş
+  süresince düz biçim alıyor (yeni ajan imzasızı yine reddeder).
+
+### Yükseltme notları
+
+- **Önce sunucuyu, sonra ajanları güncelleyin.** 1.3.0 ajan imzasız politika
+  kabul etmez; 1.3.0 sunucu eski ajanlara geçiş için düz biçim verir (logda
+  uyarı). Eski ajanlar uzaktan güncellenemez (O11 öncesi), `.deb` ile kurun.
+- `control_sign.key` yedeklenmeli; kaybolursa ajanlar yeniden enroll gerekir.
+- Panel artık yalnızca HTTPS ile çalışır (Secure cookie); kullanıcılar bir kez
+  yeniden giriş yapabilir.
+- USB denetimi ve yazma engeli varsayılan kapalı (`off`).
+
+---
+
 ## [1.2.0] — 2026-11-24
 
 Faz 1 sıkılaştırma sürümü (denetim yol haritası: doğruluk ve dayanıklılık).

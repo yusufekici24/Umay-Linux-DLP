@@ -45,6 +45,7 @@ Diğer ayarlar (`backup.conf`, KEY=VALUE): `BACKUP_DIR` (varsayılan `/var/backu
 | age özel anahtarı / yedek parolası | ÇEVRİMDIŞI (kasa, ikinci kişi) | sunucuda ve yedek ortamında yan yana durmasın |
 | Kök CA anahtarı `certs/ca.key` | ÇEVRİMDIŞI | arşivde yok; ara CA 2 yılda bir yenilenirken geçici geri konur |
 | `secret.key` | arşivde | kaybolursa DB'deki SMTP/LDAP/Kerberos sırları çözülemez |
+| `control_sign.key` | arşivde | kaybolursa ajanlar sabitlenmiş (TOFU) kontrol anahtarıyla eşleşmeyen yeni anahtarı reddeder: politika/komut uygulanmaz, tüm ajanlar yeniden enroll gerekir |
 
 ## Yedek doğrulama (aylık)
 1. Ayrı/geçici bir VM'de `install-server.sh` ile temiz kurulum yapın (üretim sunucusunda DEĞİL).

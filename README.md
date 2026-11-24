@@ -1,6 +1,6 @@
 # LinuxDLP — Kurumsal Veri Sızıntısı Önleme Platformu
 
-**Sürüm: 1.2.0** (agent + server)
+**Sürüm: 1.3.0** (agent + server)
 
 LinuxDLP, Linux istemciler üzerinde çalışan hafif bir **ajan** ile bu ajanları merkezi
 olarak yöneten bir **sunucu** ve **web yönetim panelinden** oluşan, uçtan uca veri
@@ -271,7 +271,7 @@ make bump                       # agent + server patch sürümünü artır
 
 ### Sürümleme ve değişiklik günlüğü
 
-Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.2.0**).
+Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.3.0**).
 Paketler benzersiz sürümle damgalanır; aynı sürümün yeniden kurulumunda mevcut
 enrollment korunur.
 
