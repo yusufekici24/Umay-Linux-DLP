@@ -17,7 +17,9 @@ RestartSec=10s
 TimeoutStopSec=30s
 
 # /run/dlp-agent dizinini systemd oluştursun (ProtectSystem=strict altında
-# ajan /run'a yazamaz). Masaüstü notify daemon'unun okuyabilmesi için 0755.
+# ajan /run'a yazamaz). İçinde yalnızca ipc.sock (0666) bulunur; kullanıcı
+# daemon'larının soketi bulabilmesi için dizin 0755 (traverse). Kimlik
+# doğrulama soket izinlerine değil SO_PEERCRED'e dayanır. AF_UNIX zaten izinli.
 RuntimeDirectory=dlp-agent
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

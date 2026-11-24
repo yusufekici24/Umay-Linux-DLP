@@ -1,28 +1,12 @@
 package usernotify
 
 import (
-	"encoding/json"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/linuxdlp/agent/internal/localnotify"
 	"github.com/rs/zerolog"
 )
-
-func readJustifyRequest(path string) (localnotify.JustifyRequest, bool) {
-	var req localnotify.JustifyRequest
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return req, false
-	}
-	if err := json.Unmarshal(data, &req); err != nil || req.ID == "" {
-		return req, false
-	}
-	return req, true
-}
 
 // Justify diyalog köprüsü (per-user daemon tarafı): sistem ajanının yazdığı
 // gerekçe isteklerini izler, kullanıcıya metin girişli bir diyalog gösterir
@@ -77,74 +61,16 @@ func (d *justifyDialog) ask(req localnotify.JustifyRequest) (string, bool) {
 	return text, true
 }
 
-// watchJustifyRequests istek dizinini izler ve diyalogları gösterir. RunDaemon
-// içinden bir goroutine olarak çağrılır.
-func watchJustifyRequests(lg zerolog.Logger, env []string) {
-	dialog := pickJustifyDialog(env)
+func handleJustifyRequest(lg zerolog.Logger, c *localnotify.Client, dialog *justifyDialog, m localnotify.Msg) {
 	if dialog == nil {
-		lg.Warn().Msg("gerekçe diyaloğu için zenity/kdialog bulunamadı — justify eylemi bu oturumda etkileşimsiz")
-	}
-
-	seen := map[string]bool{}
-	// Açılışta mevcut (eski) istekleri görülmüş say.
-	if entries, err := os.ReadDir(localnotify.JustifyReqDir); err == nil {
-		for _, e := range entries {
-			seen[e.Name()] = true
-		}
-	}
-
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	gcCounter := 0
-	for range ticker.C {
-		// ~2 dakikada bir eski istek/yanıt dosyalarını temizle.
-		if gcCounter++; gcCounter >= 60 {
-			gcCounter = 0
-			localnotify.GCJustify()
-		}
-		entries, err := os.ReadDir(localnotify.JustifyReqDir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if seen[name] || filepath.Ext(name) != ".json" {
-				continue
-			}
-			seen[name] = true
-			if dialog == nil {
-				continue
-			}
-			go handleJustifyRequest(lg, dialog, filepath.Join(localnotify.JustifyReqDir, name))
-		}
-		if len(seen) > 128 {
-			present := map[string]bool{}
-			for _, e := range entries {
-				present[e.Name()] = true
-			}
-			for k := range seen {
-				if !present[k] {
-					delete(seen, k)
-				}
-			}
-		}
-	}
-}
-
-func handleJustifyRequest(lg zerolog.Logger, dialog *justifyDialog, path string) {
-	req, ok := readJustifyRequest(path)
-	if !ok {
+		// Diyalog yok: boş yanıt yerine açıkça "iptal" bildir.
+		_ = c.Send(localnotify.Msg{T: localnotify.TypeJustResp, ID: m.ID})
 		return
 	}
-	text, provided := dialog.ask(req)
-	resp := localnotify.JustifyResponse{
-		ID:            req.ID,
-		Justification: text,
-		Provided:      provided,
-	}
-	if err := localnotify.WriteJustifyResponse(resp); err != nil {
-		lg.Warn().Err(err).Msg("gerekçe yanıtı yazılamadı")
+	text, provided := dialog.ask(localnotify.JustifyRequest{ID: m.ID, Title: m.Title, Body: m.Body, Path: m.Path})
+	if err := c.Send(localnotify.Msg{T: localnotify.TypeJustResp, ID: m.ID, Justification: text, Provided: provided}); err != nil {
+		lg.Warn().Err(err).Msg("gerekçe yanıtı gönderilemedi")
 		return
 	}
-	lg.Info().Str("id", req.ID).Bool("provided", provided).Msg("gerekçe yanıtı verildi")
+	lg.Info().Str("id", m.ID).Bool("provided", provided).Msg("gerekçe yanıtı verildi")
 }

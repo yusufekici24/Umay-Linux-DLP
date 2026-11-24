@@ -94,7 +94,7 @@ func realMain() int {
 
 	if *notifyDaemon {
 		// Kullanıcı oturumunda (autostart .desktop / systemd --user ile) çalışır;
-		// sistem ajanının /run/dlp-agent/notifications altına yazdığı uyarıları
+		// sistem ajanının /run/dlp-agent/ipc.sock üzerinden yalnızca bu kullanıcının uyarılarını
 		// masaüstünde gösterir. Konsol çıktısını sade tut, oturumda journald yok.
 		log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
 		return usernotify.RunDaemon()
@@ -425,6 +425,12 @@ func startMonitors(
 		reg.set("clipboard", "ok")
 	} else {
 		reg.set("clipboard", "disabled")
+	}
+
+	// Yerel IPC (bildirim/gerekçe/pano) — pano işleyicisi kaydedildikten SONRA
+	// açılır ki daemon'lara pano okuması istendiği bildirilsin.
+	if err := monitor.StartLocalIPC(); err != nil {
+		log.Error().Err(err).Msg("yerel IPC soketi açılamadı: masaüstü bildirimi, gerekçe ve pano denetimi çalışmaz")
 	}
 
 	if features.ProcessMonitoring() {

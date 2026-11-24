@@ -1,7 +1,6 @@
 package usernotify
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -28,8 +27,8 @@ func setupLogger(runtimeDir string) zerolog.Logger {
 }
 
 // RunDaemon kullanıcı oturumunda (autostart veya systemd --user ile) çalışır.
-// Sistem ajanının /run/dlp-agent/notifications altına yazdığı bildirimleri izler
-// ve kullanıcının masaüstünde gösterir. Sistem ajanı (dlp-agent kullanıcısı)
+// Sistem ajanıyla /run/dlp-agent/ipc.sock üzerinden konuşur: yalnızca bu uid'e
+// yönlendirilmiş bildirimleri gösterir, gerekçe yanıtlarını ve pano metnini ajana yollar. Sistem ajanı (dlp-agent kullanıcısı)
 // kullanıcının DISPLAY/DBUS oturumuna erişemediğinden bu ayrım gereklidir.
 func RunDaemon() int {
 	sess := detectSession()
@@ -48,7 +47,7 @@ func RunDaemon() int {
 		Str("dbus", sess.DBusAddr).
 		Bool("wayland", sess.WaylandDisp != "").
 		Bool("x11", sess.X11Display != "").
-		Str("watch_dir", localnotify.NotifyDir).
+		Str("socket", localnotify.SocketPath).
 		Msg("LinuxDLP bildirim göstericisi başlatıldı")
 
 	deliv, desc := pickDelivery(sess.env())
@@ -58,51 +57,59 @@ func RunDaemon() int {
 	}
 	lg.Info().Str("method", desc).Msg("bildirim teslim yöntemi seçildi")
 
-	// Gerekçe (justify) istek izleyicisini başlat — kullanıcıya metin girişli
-	// diyalog gösterip yanıtı sistem ajanına geri yazar.
-	go watchJustifyRequests(lg, sess.env())
-
-	seen := map[string]bool{}
-	// İlk taramada mevcut (eski) bildirimleri görülmüş say — açılışta birikmiş
-	// eski uyarılarla kullanıcıyı boğma.
-	if entries, err := os.ReadDir(localnotify.NotifyDir); err == nil {
-		for _, e := range entries {
-			seen[e.Name()] = true
-		}
-	} else {
-		lg.Warn().Err(err).Msg("bildirim dizini okunamadı (henüz oluşmamış olabilir)")
+	dialog := pickJustifyDialog(sess.env())
+	if dialog == nil {
+		lg.Warn().Msg("gerekçe diyaloğu için zenity/kdialog bulunamadı — justify eylemi bu oturumda etkileşimsiz")
 	}
+	clip := newClipboardReader(sess)
 
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		entries, err := os.ReadDir(localnotify.NotifyDir)
+	// Ajan henüz başlamamış/yeniden başlıyor olabilir: bağlanana kadar dene.
+	for {
+		c, err := localnotify.Dial(localnotify.SocketPath)
 		if err != nil {
+			time.Sleep(3 * time.Second)
 			continue
 		}
-		for _, e := range entries {
-			name := e.Name()
-			if seen[name] || filepath.Ext(name) != ".json" {
-				continue
-			}
-			seen[name] = true
-			showFile(lg, deliv, filepath.Join(localnotify.NotifyDir, name))
+		lg.Info().Msg("ajan IPC bağlantısı kuruldu")
+		serve(lg, c, deliv, dialog, clip)
+		c.Close()
+		lg.Warn().Msg("ajan IPC bağlantısı koptu, yeniden denenecek")
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// serve tek bir ajan bağlantısını bitene kadar işler. Ajan yalnızca bu
+// kullanıcının (SO_PEERCRED) olaylarını yollar; daemon'un ek denetimi gerekmez.
+func serve(lg zerolog.Logger, c *localnotify.Client, deliv *delivery, dialog *justifyDialog, clip *clipboardReader) {
+	stop := make(chan struct{})
+	defer close(stop)
+	for {
+		m, err := c.Recv()
+		if err != nil {
+			return
 		}
-		// Bellekteki seen kümesini sınırla: artık var olmayan dosyaları çıkar.
-		if len(seen) > 256 {
-			present := map[string]bool{}
-			for _, e := range entries {
-				present[e.Name()] = true
-			}
-			for k := range seen {
-				if !present[k] {
-					delete(seen, k)
+		switch m.T {
+		case localnotify.TypeHello:
+			if m.Clipboard {
+				if clip == nil {
+					lg.Warn().Msg("pano izleme istendi ama xclip/xsel/wl-paste bulunamadı — pano denetimi bu oturumda yok")
+				} else {
+					go clip.run(lg, stop, func(text string) {
+						_ = c.Send(localnotify.Msg{T: localnotify.TypeClipboard, Text: text})
+					})
 				}
 			}
+		case localnotify.TypeNotify:
+			note := localnotify.Notification{Title: m.Title, Body: m.Body, Urgency: m.Urgency}
+			if err := deliv.show(note); err != nil {
+				lg.Warn().Err(err).Str("title", note.Title).Msg("bildirim gösterilemedi")
+			} else {
+				lg.Info().Str("title", note.Title).Msg("bildirim gösterildi")
+			}
+		case localnotify.TypeJustify:
+			go handleJustifyRequest(lg, c, dialog, m)
 		}
 	}
-	return 0
 }
 
 // RunTest tek bir test bildirimi göstererek bildirim hattının (oturum tespiti +
@@ -137,21 +144,4 @@ func currentUser() string {
 		return u
 	}
 	return "kullanici"
-}
-
-func showFile(lg zerolog.Logger, deliv *delivery, path string) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var note localnotify.Notification
-	if err := json.Unmarshal(data, &note); err != nil {
-		lg.Warn().Err(err).Str("file", filepath.Base(path)).Msg("bildirim dosyası çözülemedi")
-		return
-	}
-	if err := deliv.show(note); err != nil {
-		lg.Warn().Err(err).Str("title", note.Title).Msg("bildirim gösterilemedi")
-		return
-	}
-	lg.Info().Str("title", note.Title).Msg("bildirim gösterildi")
 }
