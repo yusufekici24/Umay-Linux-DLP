@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/linuxdlp/server/internal/db/models"
@@ -24,14 +25,7 @@ type Config struct {
 }
 
 func Connect(cfg Config) (*gorm.DB, error) {
-	dsn := fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
-		cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.DBName, cfg.SSLMode,
-	)
-
-	if cfg.SSLRootCert != "" {
-		dsn += " sslrootcert=" + cfg.SSLRootCert
-	}
+	dsn := buildDSN(cfg)
 
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
@@ -180,4 +174,18 @@ func runMigrations(db *gorm.DB, ms []Migration) error {
 		log.Info().Int("version", m.Version).Str("name", m.Name).Msg("migration uygulandı")
 	}
 	return nil
+}
+
+// buildDSN libpq anahtar=değer DSN'i üretir; değerler tırnaklanır (boşluklu/tırnaklı
+// parola veya yol DSN'i bozmasın, başka anahtar enjekte edilemesin).
+func buildDSN(cfg Config) string {
+	q := func(v string) string {
+		return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
+	}
+	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s TimeZone=UTC",
+		q(cfg.Host), cfg.Port, q(cfg.User), q(cfg.Password), q(cfg.DBName), q(cfg.SSLMode))
+	if cfg.SSLRootCert != "" {
+		dsn += " sslrootcert=" + q(cfg.SSLRootCert)
+	}
+	return dsn
 }
