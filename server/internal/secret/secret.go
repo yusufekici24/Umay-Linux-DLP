@@ -6,8 +6,8 @@
 //   - DecryptSecret düz metin (legacy) değerleri olduğu gibi döndürür; bu yüzden
 //     tüm ayar okumalarında güvenle çağrılabilir (geriye dönük uyumlu).
 //   - EncryptSecret boş veya zaten şifreli değeri tekrar şifrelemez (idempotent).
-//   - Master anahtar yoksa şifreleme sessizce devre dışı kalır; sistem çalışmaya
-//     devam eder (fail-open yerine düz metin saklar ama uyarı loglar).
+//   - Init başarısız olursa sunucu başlamaz (fail-closed); Enc/Dec yardımcıları
+//     yalnızca birim testlerinde kutu olmadan düz metne düşer.
 package secret
 
 import (
@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -83,7 +84,8 @@ func loadOrCreateKey(keyFile string) ([]byte, error) {
 	if keyFile != "" {
 		enc := base64.StdEncoding.EncodeToString(key)
 		if err := os.WriteFile(keyFile, []byte(enc), 0o600); err != nil {
-			log.Warn().Err(err).Str("file", keyFile).Msg("sır anahtarı dosyaya yazılamadı")
+			// Anahtar kalıcı olmazsa yeniden başlatmada şifreli sırlar çözülemez.
+			return nil, fmt.Errorf("sır anahtarı dosyaya yazılamadı (%s): %w", keyFile, err)
 		}
 	}
 	return key, nil

@@ -36,6 +36,7 @@ export function useAuth() {
   const login = useCallback(async (username: string, password: string) => {
     const { data } = await authAPI.login(username, password)
     localStorage.setItem('dlp_token', data.access_token)
+    localStorage.setItem('dlp_refresh', data.refresh_token)
     localStorage.setItem('dlp_role', data.role)
     await loadProfile()
     setState({ token: data.access_token, role: localStorage.getItem('dlp_role'), screens: readScreens() })
@@ -45,17 +46,16 @@ export function useAuth() {
   const kerberosLogin = useCallback(async () => {
     const { data } = await kerberosAPI.login()
     localStorage.setItem('dlp_token', data.access_token)
+    localStorage.setItem('dlp_refresh', data.refresh_token)
     localStorage.setItem('dlp_role', data.role)
     await loadProfile()
     setState({ token: data.access_token, role: localStorage.getItem('dlp_role'), screens: readScreens() })
     return data
   }, [])
 
-  const logout = useCallback(() => {
-    localStorage.removeItem('dlp_token')
-    localStorage.removeItem('dlp_role')
-    localStorage.removeItem('dlp_screens')
-    localStorage.removeItem('dlp_user')
+  const logout = useCallback(async () => {
+    try { await authAPI.logout() } catch { /* sunucu erişilemese de yerel oturum kapanır */ }
+    ;['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user'].forEach((k) => localStorage.removeItem(k))
     setState({ token: null, role: null, screens: [] })
     window.location.href = '/login'
   }, [])

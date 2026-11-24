@@ -77,7 +77,8 @@ güçlü parolalar üretip `/etc/dlp-server/config.env` içine yazar.
 ```bash
 sudo dpkg -i dlp-server_<sürüm>_amd64.deb
 sudo systemctl enable --now dlp-server
-sudo journalctl -u dlp-server -f      # ilk açılışta admin parolası buraya yazılır
+sudo journalctl -u dlp-server -f      # genel log
+sudo cat /var/lib/dlp-server/initial-admin-password   # ilk admin parolası (girişten sonra silin)
 ```
 
 ### 3.3 Lisans
@@ -102,6 +103,7 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 | `OPENSEARCH_URL` `OPENSEARCH_USERNAME` `OPENSEARCH_PASSWORD` `OPENSEARCH_INDEX` | Arama (ops.) |
 | `OPENSEARCH_SHARDS` (vars. 1) `OPENSEARCH_REPLICAS` (vars. 0) | İndeks ilk oluşturulurken uygulanır; çok düğümlü kümede replika 1 önerilir |
 | `WORKER_COUNT` | Worker sayısı (vars. CPU×2, max 8) |
+| `ADMIN_PASSWORD_FILE` | İlk admin parolasının yazıldığı 0600 dosya (vars. `/var/lib/dlp-server/initial-admin-password`) |
 | `LICENSE_FILE` | Lisans dosyası yolu (vars. `/var/lib/dlp-server/license.lic`) |
 | `METRICS_TOKEN` | Prometheus `/metrics` erişim token'ı (boşsa uç kapalı) |
 | `WEB_DIR` | Statik panel dizini (vars. `/usr/share/dlp-server/web/dist`) |

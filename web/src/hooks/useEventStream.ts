@@ -21,7 +21,9 @@ export function useEventStream(onEvent: (e: DLPEvent) => void, enabled = true) {
     let closed = false
 
     function connect() {
-      es = new EventSource(`${BASE}/api/v1/events/stream?access_token=${encodeURIComponent(token!)}`)
+      // Yeniden bağlanmada güncel (refresh edilmiş) token kullanılır.
+      const cur = localStorage.getItem('dlp_token') ?? token!
+      es = new EventSource(`${BASE}/api/v1/events/stream?access_token=${encodeURIComponent(cur)}`)
       es.onopen = () => setConnected(true)
       es.addEventListener('dlp_event', (ev) => {
         try {

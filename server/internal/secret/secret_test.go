@@ -58,3 +58,10 @@ func TestKeyPersistence(t *testing.T) {
 		t.Fatalf("anahtar kalıcı değil: %q", got)
 	}
 }
+
+func TestInitFailsWhenKeyNotPersistable(t *testing.T) {
+	t.Setenv("DLP_SECRET_KEY", "")
+	if err := Init("/nonexistent-dir-dlp/secret.key"); err == nil {
+		t.Fatal("anahtar yazılamıyorsa Init hata vermeli (fail-closed)")
+	}
+}
