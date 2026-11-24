@@ -15,14 +15,17 @@ ok()    { echo -e "${GREEN}[✓]${NC} $*"; }
 #   --fresh        Mevcut veritabanını (linuxdlp) ve kullanıcıyı (dlp) SİLER; sertifikaları
 #                  ve config.env'i yeniden üretir. Varsayılan DEĞİLDİR.
 #   --yes-i-know   --fresh için etkileşimsiz onay (terminal yoksa zorunlu).
+#   --firewall     ufw kuruluysa yalnızca ajan (8443) ve panel (9443) portlarını açar.
+#                  Varsayılan KAPALI; ufw'yi etkinleştirmez, yalnızca kural ekler.
 # Bayraksız çalıştırma mevcut veri/CA/config.env'i korur (güncelleme/yeniden kurulum).
-FRESH=0; YES_I_KNOW=0
+FRESH=0; YES_I_KNOW=0; FIREWALL=0
 for _arg in "$@"; do
     case "$_arg" in
         --fresh)      FRESH=1 ;;
         --yes-i-know) YES_I_KNOW=1 ;;
+        --firewall)   FIREWALL=1 ;;
         -h|--help)    sed -n '/^# Bayraklar:/,/^# Bayraksız/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *)            error "Bilinmeyen bayrak: $_arg (--fresh, --yes-i-know)" ;;
+        *)            error "Bilinmeyen bayrak: $_arg (--fresh, --yes-i-know, --firewall)" ;;
     esac
 done
 
@@ -286,6 +289,7 @@ REDIS_PASSWORD=$REDIS_PASSWORD
 AGENT_PORT=8443
 ADMIN_PORT=9443
 HOST=0.0.0.0
+# Ayrı dinleme adresi (isteğe bağlı; boşsa HOST): ADMIN_LISTEN=10.0.0.5  AGENT_LISTEN=0.0.0.0
 
 TLS_CA_CERT=$CERT_DIR/ca.crt
 TLS_CA_KEY=$CERT_DIR/ca.key
@@ -355,7 +359,8 @@ log "systemd servis kaydı yapılıyor..."
 cat > "$SERVICE_FILE" << 'EOF'
 [Unit]
 Description=LinuxDLP Server - Data Loss Prevention Management
-After=network-online.target postgresql.service redis-server.service
+Documentation=https://github.com/linuxdlp/server
+After=network-online.target postgresql.service redis.service redis-server.service
 Wants=network-online.target
 
 [Service]
@@ -371,16 +376,38 @@ Restart=on-failure
 RestartSec=10s
 TimeoutStopSec=30s
 
-# Güvenlik sertleştirme (ISO 27001 A.8.9)
+# Sertleştirme (ISO 27001 A.8.9). Sunucunun yazdığı yerler: secret.key,
+# initial-admin-password, crl.pem, license.lic (/var/lib/dlp-server) ve log.
+# /etc/dlp-server (sertifikalar, config.env) ve /opt/dlp-server/agent (ajan
+# .deb) yalnızca okunur.
 NoNewPrivileges=yes
-PrivateTmp=yes
 ProtectSystem=strict
+ReadWritePaths=/var/lib/dlp-server /var/log/dlp-server
 ProtectHome=yes
-ReadWritePaths=/var/log/dlp-server /var/lib/dlp-server
-ProtectKernelModules=yes
+PrivateTmp=yes
+PrivateDevices=yes
 ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+# Filtrelenen çağrı süreci öldürmesin, EPERM dönsün (Go açılışta setrlimit dener).
+SystemCallErrorNumber=EPERM
+# 1024 altı bir port (örn. 443) için drop-in ile CAP_NET_BIND_SERVICE verin:
+# docs/OPERASYON.md
+CapabilityBoundingSet=
+UMask=0077
+
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dlp-server
@@ -399,6 +426,16 @@ chmod 750 "$DATA_DIR" "$LOG_DIR"
 
 systemctl daemon-reload
 systemctl enable dlp-server.service
+
+if [ "$FIREWALL" = 1 ]; then
+    if command -v ufw >/dev/null 2>&1; then
+        ufw allow 8443/tcp comment 'LinuxDLP agent (mTLS)' >/dev/null
+        ufw allow 9443/tcp comment 'LinuxDLP panel' >/dev/null
+        ok "ufw: 8443/tcp (ajan) ve 9443/tcp (panel) izin verildi (ufw durumu: $(ufw status | head -1))"
+    else
+        warn "--firewall istendi ama ufw kurulu değil; atlandı"
+    fi
+fi
 
 log "Agent sertifika üretme betiği oluşturuluyor..."
 

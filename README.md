@@ -7,7 +7,11 @@ olarak yöneten bir **sunucu** ve **web yönetim panelinden** oluşan, uçtan uc
 sızıntısı önleme (Data Loss Prevention) çözümüdür. Hassas verilerin (TC Kimlik No,
 kredi kartı, IBAN, sağlık verisi, kurumsal gizli belgeler vb.) dosya, USB, ağ, pano,
 yazıcı, e-posta ve komut kanalları üzerinden kurum dışına çıkmasını **tespit eder,
-kayıt altına alır, alarm üretir ve gerektiğinde engeller.**
+kayıt altına alır, alarm üretir ve dosya olaylarında ihlal eden dosyayı (yazıldıktan sonra) karantinaya alır.**
+
+> **Önemli:** LinuxDLP bir tespit/raporlama ürünüdür; gerçek zamanlı işlem engelleme
+> yapmaz. Yalnızca dosya olaylarında ihlal eden dosya yazıldıktan sonra karantinaya alınır.
+> Kanal bazında davranış: [docs/KANAL-DAVRANIS-MATRISI.md](docs/KANAL-DAVRANIS-MATRISI.md).
 
 > Bu doküman ürünü bütün olarak tanıtır. Bileşen bazlı ayrıntılar için:
 > **[server-readme.md](server-readme.md)** (sunucu) ve **[agent-readme.md](agent-readme.md)** (ajan).
@@ -64,7 +68,7 @@ kayıt altına alır, alarm üretir ve gerektiğinde engeller.**
 
 | Bileşen | Teknoloji | Dağıtım | Açıklama |
 |---------|-----------|---------|----------|
-| **Ajan** | Go (CGO) | `dlp-agent_*.deb` | İstemcide izleme + engelleme + karantina |
+| **Ajan** | Go (CGO) | `dlp-agent_*.deb` | İstemcide izleme + raporlama + dosya karantinası |
 | **Sunucu** | Go | `dlp-server_*.deb` | Merkezi API, politika, işleme, lisanslama |
 | **Web Paneli** | React + Vite + Tailwind | sunucu içinde gömülü | Yönetim arayüzü |
 | **Veritabanı** | PostgreSQL 14+ | sistem paketi | Kalıcı veri (olay, politika, kullanıcı) |
@@ -87,7 +91,7 @@ gerçek zamanlı) ve görüntü/OCR.
 ve kısmi kopyaları (≥%60 parça kesişimi) belge sunucuya gönderilmeden tespit eder.
 
 **Politika ve aksiyon:** Kapsam **Global / Grup / Ajan**; aksiyonlar `log` (kaydet),
-`alert` (alarm), `block` (karantinaya al/engelle), `notify` (kullanıcıya bildir) ve
+`alert` (alarm), `block` (dosya olaylarında yazıldıktan sonra karantinaya al; diğer kanallarda yalnızca raporlar — bkz. [kanal matrisi](docs/KANAL-DAVRANIS-MATRISI.md)), `notify` (kullanıcıya bildir) ve
 `justify` (kullanıcıdan gerekçe iste). Ürün, hazır gelen **21 kurallı KVKK & güvenlik
 politika seti** ve panel içi şablonlarla (KVKK, PCI, kaynak kodu, gizli belge) devreye girer.
 
@@ -320,3 +324,18 @@ LinuxDLP **tescilli (proprietary) yazılımdır** — açık kaynak değildir.
 Kullanım, geçerli bir ticari lisans sözleşmesine ve lisans anahtarına
 bağlıdır. Ayrıntılar için [LICENSE](LICENSE) ve [EULA.md](EULA.md)
 dosyalarına bakın. Lisans edinmek için: yusuf.142536@gmail.com
+
+## Release doğrulama
+
+`make deb && make release-artifacts RELEASE_SIGN_KEY=<repo-dışı Ed25519 PEM>`
+`deb/` altında `SHA256SUMS`, `SHA256SUMS.sig`, `dlp-release.pub` ve `sbom.cdx.json`
+(CycloneDX) üretir. İmza anahtarı repoya girmez; üretmek için
+`openssl genpkey -algorithm ED25519 -out <yol>`. Doğrulama (OpenSSL >= 3):
+
+```
+sha256sum -c SHA256SUMS
+openssl pkeyutl -verify -pubin -inkey dlp-release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+```
+
+`dlp-release.pub` dosyasını güvenli kanaldan (paketin yanından değil) edinip
+karşılaştırın. Operasyon notları: [docs/OPERASYON.md](docs/OPERASYON.md).

@@ -187,7 +187,7 @@ Tüm altyapı yapılandırması `/etc/dlp-server/config.env` (systemd `Environme
 - **Kapsam önceliği:** Ajan-özgü > Grup > Global. Bir ajan; global + ait olduğu grubun +
   kendine özgü politikalarının **birleşimini** alır (`/policies/active`).
 - **Kural alanları:** tip (event türü), regex desen (RE2), aksiyon, açıklama, kategori, etiket.
-- **Aksiyonlar:** `log` (kaydet) · `alert` (alarm) · `block` (engelle/karantina) ·
+- **Aksiyonlar:** `log` (kaydet) · `alert` (alarm) · `block` (dosya olaylarında karantina; diğer kanallarda yalnızca rapor) ·
   `notify` (kullanıcı bildirimi) · `justify` (kullanıcıdan gerekçe iste).
 - **Hazır set:** İlk kurulumda **21 kurallı KVKK & güvenlik politika seti** otomatik yüklenir
   (TCKN, kredi kartı, IBAN, SSH/PEM anahtar, sağlık verisi, bordro, kaynak kod sızıntısı vb.).
