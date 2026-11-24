@@ -10,7 +10,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { tr } from 'date-fns/locale'
 
 const ACTION_META: Record<string, { label: string; color: string }> = {
-  block:  { label: 'Engellendi', color: '#ef4444' },
+  block:  { label: 'Block eylemi', color: '#ef4444' },
   alert:  { label: 'Alarm',      color: '#f59e0b' },
   notify: { label: 'Bildirim',   color: '#3b82f6' },
   log:    { label: 'Kayıt',      color: '#6b7280' },

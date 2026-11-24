@@ -68,7 +68,7 @@ func main() {
 	gormDB, err := db.Connect(db.Config{
 		Host: cfg.DB.Host, Port: cfg.DB.Port,
 		User: cfg.DB.User, Password: cfg.DB.Password,
-		DBName: cfg.DB.DBName, SSLMode: cfg.DB.SSLMode,
+		DBName: cfg.DB.DBName, SSLMode: cfg.DB.SSLMode, SSLRootCert: cfg.DB.SSLRootCert,
 	})
 	if err != nil {
 		log.Fatal().Err(err).Msg("veritabanı bağlantısı kurulamadı")
@@ -514,7 +514,7 @@ func main() {
 		log.Fatal().Err(err).Msg("agent TLS yapılandırması kurulamadı")
 	}
 	agentServer := &http.Server{
-		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AgentPort),
+		Addr: fmt.Sprintf("%s:%d", cfg.Server.AgentHost, cfg.Server.AgentPort),
 		// İptal kontrolü (RequireNotRevoked) tüm ajan uçlarını sarmalar — keep-alive
 		// bağlantılarda bile iptal bir sonraki istekte etkili olur.
 		Handler:   auth.SecurityHeaders(true)(auth.RequireNotRevoked(revokeStore.IsRevoked)(auth.MaxBodySize(10 << 20)(agentMux))),
@@ -535,7 +535,7 @@ func main() {
 	// hacmi frenler — dağıtık kötüye kullanım/DoS'a karşı derinlemesine savunma.
 	apiLimiter := auth.APIRateLimiter(redisClient, 600, time.Minute, nil)
 	adminServer := &http.Server{
-		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AdminPort),
+		Addr: fmt.Sprintf("%s:%d", cfg.Server.AdminHost, cfg.Server.AdminPort),
 		// 25MB: parmak izi referans dokümanı yüklemeleri (20MB) + form payı.
 		Handler:   auth.SecurityHeaders(false)(apiLimiter(auth.MaxBodySize(25 << 20)(adminMux))),
 		TLSConfig: adminTLSCfg,

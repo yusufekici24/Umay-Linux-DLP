@@ -1,0 +1,11 @@
+#!/bin/bash
+set -e
+if [ "$1" = "purge" ]; then
+    # Bilinçli olarak SİLİNMEZ: secret.key kaybolursa şifreli sırlar geri
+    # alınamaz; initial-admin-password, crl.pem, license.lic de burada.
+    echo "BİLGİ: /var/lib/dlp-server, /var/log/dlp-server ve /etc/dlp-server korundu (purge'de bile)."
+    echo "       secret.key yedeklenmeden silmeyin. Gerçekten kaldırmak için elle:"
+    echo "       rm -rf /var/lib/dlp-server /var/log/dlp-server /etc/dlp-server"
+fi
+systemctl daemon-reload 2>/dev/null || true
+exit 0

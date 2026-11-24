@@ -196,7 +196,7 @@ Felaket kurtarma için düzenli yedeklenmesi gerekenler:
 
 | Öğe | Konum | Kaybolursa |
 |---|---|---|
-| PostgreSQL dump | `pg_dump dlp` | Tüm ajan/politika/olay/alarm kaydı gider. |
+| PostgreSQL dump | `pg_dump -U dlp linuxdlp` (DB adı: `DB_NAME`, varsayılan `linuxdlp`) | Tüm ajan/politika/olay/alarm kaydı gider. |
 | Sır anahtarı | `/var/lib/dlp-server/secret.key` | DB'deki şifreli sırlar (SMTP/LDAP/Kerberos) geri alınamaz. |
 | DLP CA | `/etc/dlp-server/certs/ca.{crt,key}` | Tüm ajanların yeniden enrollment'ı gerekir. |
 | JWT anahtarları | `/etc/dlp-server/certs/jwt_*.pem` | Aktif panel oturumları düşer (yeniden üretilebilir). |
