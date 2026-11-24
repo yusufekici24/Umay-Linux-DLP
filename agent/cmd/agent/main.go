@@ -21,6 +21,7 @@ import (
 	"github.com/linuxdlp/agent/internal/audit"
 	agentconfig "github.com/linuxdlp/agent/internal/config"
 	"github.com/linuxdlp/agent/internal/control"
+	"github.com/linuxdlp/agent/internal/controlsig"
 	"github.com/linuxdlp/agent/internal/crypto"
 	agentEnroll "github.com/linuxdlp/agent/internal/enroll"
 	"github.com/linuxdlp/agent/internal/health"
@@ -85,7 +86,12 @@ func realMain() int {
 	certsDir := flag.String("certs-dir", "/etc/dlp-agent/certs", "sertifika çıktı dizini")
 	agentURL := flag.String("agent-url", "", "agent mTLS URL (örn. https://10.0.0.1:8443)")
 	enrollInsecure := flag.Bool("insecure", false, "enrollment sırasında TLS doğrulamasını atla (yalnızca test ortamı)")
+	versionFlag := flag.Bool("version", false, "sürümü yazdır ve çık (dlp-agent-updater kullanır)")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(agentVersion)
+		return 0
+	}
 
 	if *notifyTest {
 		// Kullanıcı oturumunda elle çalıştırılır: bildirim hattını doğrular.
@@ -171,6 +177,16 @@ func realMain() int {
 	// Cache, ajanın mTLS özel anahtarından türetilen anahtarla AES-256-GCM şifrelenir.
 	policyEngine := policy.New(policyCache, cfg.TLS.KeyPath)
 
+	ctl = &controlState{
+		gate: &controlsig.PolicyGate{
+			Pin:       controlsig.Pin{Path: filepath.Join(cfg.Agent.DataDir, "control_pub.pem")},
+			StatePath: filepath.Join(cfg.Agent.DataDir, "policy_state.json"),
+		},
+		audit:        auditLog,
+		minRules:     cfg.Policy.MinRules,
+		baselineFile: cfg.Policy.BaselineFile,
+	}
+
 	fingerprintDB := monitor.NewFingerprintDB(filepath.Join(cfg.Agent.DataDir, "fingerprints.json"))
 
 	if registered {
@@ -211,14 +227,22 @@ func realMain() int {
 		}
 	}
 
+	// currentID kayıt sonrası güncellenir; komut imzası hedef ajanı buna göre denetler,
+	// SIGHUP politika yenilemesi de okur.
+	var currentID atomic.Value
+	currentID.Store(agentID)
+
 	cmdHandler := control.New(auditLog, rep, control.Options{
-		BinaryPath:  "/usr/bin/dlp-agent",
-		ServiceName: "dlp-agent.service",
+		DataDir:     cfg.Agent.DataDir,
+		AgentID:     func() string { id, _ := currentID.Load().(string); return id },
 		CACertPath:  cfg.TLS.CACertPath,
 		HTTPClient:  httpClient,
 		ServerURL:   cfg.Server.URL,
 		RequestExit: requestExit,
 	})
+	// dlp-agent-update yardımcısının önceki güncelleme sonucunu raporla.
+	cmdHandler.ReportUpdateResult()
+	ctl.reporter = rep
 
 	// Ağ durumu değiştiğinde (kablo/Wi-Fi/VPN/IP) sunucuya yeniden bağlanmayı
 	// hemen tetikle — sürekli deneme yerine olay-tabanlı.
@@ -235,9 +259,6 @@ func realMain() int {
 		defer stopWatch()
 	}
 
-	// currentID kayıt sonrası güncellenir; SIGHUP politika yenilemesi okur.
-	var currentID atomic.Value
-	currentID.Store(agentID)
 	startRemote := func(id string) {
 		go connectPolicyStream(cfg, httpClient, id, policyEngine, features, rep, fingerprintDB, cmdHandler)
 		go heartbeatLoop(httpClient, cfg.Server.URL, id, policyEngine, rep, monReg, ocrScanner, cfg.Agent.DataDir, netKick, auditLog)
@@ -543,24 +564,12 @@ func readPolicyStream(
 			if err := fetchPolicy(client, serverURL, agentID, eng, features, fpDB); err != nil {
 				log.Warn().Err(err).Msg("politika yenileme başarısız")
 			}
-		case "policy_update":
-
-			var update apitypes.PolicyUpdate
-			if err := json.Unmarshal(data, &update); err == nil && len(update.Policy.Rules) > 0 {
-				eng.Update(update.Policy)
-			}
-		case "feature_flags_update":
-			var update apitypes.FeatureFlagsUpdate
-			if err := json.Unmarshal(data, &update); err == nil {
-				flagBytes, _ := json.Marshal(update.Flags)
-				if err := features.Update(flagBytes); err == nil {
-					log.Info().Msg("feature flags güncellendi")
-				}
-			}
-		case "fingerprint_sync":
-			var update apitypes.FingerprintSyncUpdate
-			if err := json.Unmarshal(data, &update); err == nil {
-				fpDB.UpdateFromServer(fingerprintEntries(update.Entries))
+		case "policy_update", "feature_flags_update", "fingerprint_sync":
+			// Bu mesajlar imzasızdır; içerikleri ASLA uygulanmaz (O12). Yalnızca
+			// imzalı politika zarfını (GET /policies/active) yeniden çekme
+			// tetikleyicisidir; bayraklar ve parmak izleri o zarfın içindedir.
+			if err := fetchPolicy(client, serverURL, agentID, eng, features, fpDB); err != nil {
+				log.Warn().Err(err).Str("type", msg.Type).Msg("politika yenileme başarısız")
 			}
 		case "agent_command":
 
@@ -625,6 +634,72 @@ func fingerprintEntries(in []apitypes.FingerprintEntry) []monitor.FingerprintEnt
 	return out
 }
 
+// controlState imzalı politika kabulü için süreç-geneli durum (O12).
+type controlState struct {
+	gate         *controlsig.PolicyGate
+	audit        *audit.Logger
+	reporter     *reporter.Reporter // açılışta henüz yok olabilir (yalnızca audit)
+	minRules     int
+	baselineFile string
+}
+
+// ctl run() başında kurulur; fetchPolicy'nin çağıranları değişmesin diye global.
+var ctl *controlState
+
+func (c *controlState) event(typ string, sev apitypes.Severity, details map[string]string) {
+	c.audit.Warn(typ, details)
+	if c.reporter != nil {
+		c.reporter.Send(apitypes.Event{Type: apitypes.EventType(typ), Severity: sev, Details: details, Timestamp: time.Now().UTC()})
+	}
+}
+
+// openPolicy zarfı doğrular (imza, pin, hedef ajan, sürüm monotonluğu), politikayı
+// çözer ve yerel tabanı uygular. Hata halinde mevcut politika korunur.
+func (c *controlState) openPolicy(body []byte, agentID string) (apitypes.Policy, error) {
+	var p apitypes.Policy
+	var env controlsig.PolicyEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		c.event("policy_rejected", apitypes.SeverityWarning, map[string]string{"reason": "zarf ayrıştırılamadı"})
+		return p, fmt.Errorf("politika zarfı ayrıştırılamadı: %w", err)
+	}
+	payload, pinnedNow, err := c.gate.Open(env, agentID)
+	if err != nil {
+		c.event("policy_rejected", apitypes.SeverityCritical, map[string]string{"reason": err.Error()})
+		return p, fmt.Errorf("politika reddedildi: %w", err)
+	}
+	if pinnedNow {
+		log.Warn().Msg("sunucu kontrol imza anahtarı ilk imzalı politikada sabitlendi (geçiş, TOFU)")
+		c.audit.Warn("kontrol imza anahtarı sabitlendi (geçiş)", nil)
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return p, fmt.Errorf("politika parse hatası: %w", err)
+	}
+	if c.minRules > 0 || c.baselineFile != "" {
+		var baseline []apitypes.PolicyRule
+		if c.baselineFile != "" {
+			if raw, rerr := os.ReadFile(c.baselineFile); rerr == nil {
+				_ = json.Unmarshal(raw, &baseline)
+			} else {
+				log.Warn().Err(rerr).Str("file", c.baselineFile).Msg("politika taban dosyası okunamadı")
+			}
+		}
+		q, enforced, berr := policy.EnforceBaseline(p, c.minRules, baseline)
+		if berr != nil {
+			c.event("policy_rejected", apitypes.SeverityCritical, map[string]string{"reason": berr.Error()})
+			return p, berr
+		}
+		if enforced {
+			c.event("policy_baseline_enforced", apitypes.SeverityWarning, map[string]string{
+				"reason":      "imzalı politika yerel tabanın altında; taban kurallar korundu",
+				"rules_in":    fmt.Sprint(len(p.Rules)),
+				"rules_after": fmt.Sprint(len(q.Rules)),
+			})
+		}
+		p = q
+	}
+	return p, nil
+}
+
 func fetchPolicy(client *http.Client, serverURL, agentID string, eng *policy.Engine, features *policy.FeatureFlags, fpDB *monitor.FingerprintDB) error {
 	url := serverURL + "/api/v1/policies/active?agent_id=" + agentID
 	resp, err := client.Get(url)
@@ -642,9 +717,9 @@ func fetchPolicy(client *http.Client, serverURL, agentID string, eng *policy.Eng
 		return fmt.Errorf("sunucu %d döndürdü: %.300s", resp.StatusCode, string(body))
 	}
 
-	var p apitypes.Policy
-	if err := json.Unmarshal(body, &p); err != nil {
-		return fmt.Errorf("politika parse hatası: %w — sunucu yanıtı: %.300s", err, string(body))
+	p, err := ctl.openPolicy(body, agentID)
+	if err != nil {
+		return err
 	}
 
 	eng.Update(p)

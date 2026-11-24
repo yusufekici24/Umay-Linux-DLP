@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -234,7 +235,37 @@ func (h *PolicyHandler) GetActive(w http.ResponseWriter, r *http.Request) {
 	if merged.Fingerprints == nil {
 		merged.Fingerprints = []map[string]any{}
 	}
-	writeJSON(w, http.StatusOK, merged)
+	writeJSON(w, http.StatusOK, signPolicyEnvelope(agentID, merged, time.Now().UTC()))
+}
+
+// policyEnvelope imzalı politika zarfı (O12). Payload bayt-tam taşınır (base64)
+// ki imza yeniden-serileştirme farklarından etkilenmesin. version zarf sürümüdür
+// ve KESİNLİKLE monoton artan (üretim anının mikrosaniyesi): politika satırı
+// silindiğinde/kapsam değiştiğinde birleşik Version düşebildiği için ajan onu
+// geri-alma (rollback) kontrolünde kullanamaz.
+type policyEnvelope struct {
+	Payload   string    `json:"payload"`
+	AgentID   string    `json:"agent_id"`
+	Version   int64     `json:"version"`
+	IssuedAt  time.Time `json:"issued_at"`
+	Signature string    `json:"signature"`
+	PublicKey string    `json:"public_key"`
+}
+
+func signPolicyEnvelope(agentID string, p agentPolicy, now time.Time) any {
+	if controlSigner == nil {
+		return p // yalnızca testler; ajan imzasız politikayı reddeder
+	}
+	payload, _ := json.Marshal(p)
+	version := now.UnixMicro()
+	return policyEnvelope{
+		Payload:   base64.StdEncoding.EncodeToString(payload),
+		AgentID:   agentID,
+		Version:   version,
+		IssuedAt:  now,
+		Signature: controlSigner.SignPolicy(agentID, version, now, payload),
+		PublicKey: controlSigner.PublicKeyB64(),
+	}
 }
 
 func (h *PolicyHandler) getBoolSetting(key string, def bool) bool {

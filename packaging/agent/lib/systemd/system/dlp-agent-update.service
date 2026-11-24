@@ -1,0 +1,40 @@
+[Unit]
+Description=LinuxDLP Agent - guvenli guncelleme yardimcisi (root, oneshot)
+Documentation=https://github.com/linuxdlp/agent
+# Imza ve surum yardimci tarafindan ajana GUVENILMEDEN yeniden dogrulanir.
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/dlp-agent-updater
+# Saglik kontrolu (60 sn) + restart + olasi geri alma icin yeterli sure.
+TimeoutStartSec=300
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Yalnizca: binary'nin yerlestirilecegi dizin ve ajanin birakti guncelleme dizini.
+ReadWritePaths=/usr/bin /var/lib/dlp-agent/update
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# DAC_OVERRIDE: dlp-agent'a ait 0700 dizindeki hazirlanan dosyayi okumak/silmek icin.
+# CHOWN/FOWNER gerekmez. systemctl restart icin AF_UNIX, saglik kontrolu icin AF_INET.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @obsolete @cpu-emulation @debug
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SyslogIdentifier=dlp-agent-update

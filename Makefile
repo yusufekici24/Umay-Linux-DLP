@@ -77,6 +77,10 @@ deps-server:
 build-agent:
 	cd agent && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
 		$(GO) build -trimpath -buildmode=pie -ldflags="$(AGENT_LDFLAGS)" -o ../dlp-agent ./cmd/agent
+	# Root yetkili dar güncelleme yardımcısı (O11): cgo'suz, statik; gömülü release
+	# anahtarı için aynı updatesig paketini kullanır.
+	cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+		$(GO) build -trimpath -ldflags="-s -w" -o ../dlp-agent-updater ./cmd/dlp-agent-updater
 
 # agent-keygen: auto-update için Ed25519 release anahtar çifti üretir. Public
 # key agent'a gömülür (internal/updatesig/release_pubkey.pem), private key
@@ -122,6 +126,8 @@ deb-agent: build-agent
 	mkdir -p packaging/agent/usr/bin
 	cp dlp-agent packaging/agent/usr/bin/dlp-agent
 	chmod 755 packaging/agent/usr/bin/dlp-agent
+	cp dlp-agent-updater packaging/agent/usr/bin/dlp-agent-updater
+	chmod 755 packaging/agent/usr/bin/dlp-agent-updater
 	mkdir -p packaging/agent/etc/dlp-agent/certs
 	@if [ -n "$(SERVER)" ]; then \
 		echo "Sunucudan CA sertifikası çekiliyor: $(SERVER)"; \
@@ -225,9 +231,9 @@ install-script:
 	cat scripts/install-agent.sh
 
 clean:
-	rm -f packaging/agent/usr/bin/dlp-agent packaging/server/usr/bin/dlp-server
+	rm -f packaging/agent/usr/bin/dlp-agent packaging/agent/usr/bin/dlp-agent-updater packaging/server/usr/bin/dlp-server
 	rm -f packaging/agent/etc/dlp-agent/certs/ca.crt
 	rm -f packaging/agent/etc/dlp-agent/setup.conf.example
-	rm -f dlp-agent dlp-server
+	rm -f dlp-agent dlp-agent-updater dlp-server
 	rm -rf deb/
 	rm -rf certs/

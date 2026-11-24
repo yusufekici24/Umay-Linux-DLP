@@ -6,7 +6,7 @@ CERTS_DIR="$CONFIG_DIR/certs"
 CONFIG_FILE="$CONFIG_DIR/config.yaml"
 SETUP_CONF="$CONFIG_DIR/setup.conf"
 
-mkdir -p "$CERTS_DIR" /var/lib/dlp-agent /var/log/dlp-agent
+mkdir -p "$CERTS_DIR" /var/lib/dlp-agent /var/lib/dlp-agent/update /var/log/dlp-agent
 
 chown -R dlp-agent:dlp-agent /var/lib/dlp-agent /var/log/dlp-agent
 chown root:dlp-agent "$CONFIG_DIR"
@@ -46,7 +46,11 @@ for _uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); d
 done
 
 enable_and_restart() {
+    # Enrollment (root) control_pub.pem'i root sahipli yazmış olabilir; ajan okuyabilmeli.
+    chown -R dlp-agent:dlp-agent /var/lib/dlp-agent 2>/dev/null || true
     systemctl daemon-reload
+    # Uzaktan güncelleme yardımcısı (root, dar): ajan isteği bırakınca path unit tetikler.
+    systemctl enable --now dlp-agent-update.path >/dev/null 2>&1 || true
     systemctl enable dlp-agent.service >/dev/null 2>&1 || true
     systemctl restart dlp-agent.service
     echo ""

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/linuxdlp/server/internal/auth"
+	"github.com/linuxdlp/server/internal/ctrlsign"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/ws"
 	"github.com/rs/zerolog/log"
@@ -33,30 +34,57 @@ type commandRequest struct {
 	Signature string `json:"signature,omitempty"`
 }
 
-// buildCommandPayload tüm agent komut mesajlarını tek noktadan üretir.
-// command_id ve issued_at HER komuta eklenir: ajan tarafı yüksek-etkili
-// komutlarda (update/shutdown/restart) bunları zorunlu kılar ve replay/tazelik
-// kontrolü için kullanır. update için imza ve indirme alanları da eklenir.
-func buildCommandPayload(cmd, commandID string, req *commandRequest) []byte {
+// controlSigner kontrol imza anahtarı (O12); main açılışta SetControlSigner ile
+// bağlar. nil ise (yalnızca testler) komutlar imzasız üretilir ve ajan reddeder.
+var controlSigner *ctrlsign.Signer
+
+func SetControlSigner(s *ctrlsign.Signer) { controlSigner = s }
+
+// ControlPublicKeyB64 enrollment yanıtı ve politika zarfı için pin edilecek anahtar.
+func ControlPublicKeyB64() string {
+	if controlSigner == nil {
+		return ""
+	}
+	return controlSigner.PublicKeyB64()
+}
+
+// buildCommandPayload tüm agent komut mesajlarını tek noktadan üretir ve HEDEF
+// AJANA özel imzalar (agent_id imzaya dahil: başka ajana ait komut oynatılamaz).
+// command_id ve issued_at HER komuta eklenir (replay/tazelik). update için imza
+// ve indirme alanları da eklenir; target karantina komutlarının stored kimliğidir.
+func buildCommandPayload(agentID, cmd, commandID string, req *commandRequest, target string) []byte {
+	issued := time.Now().UTC()
 	msg := map[string]any{
 		"type":       "agent_command",
 		"command":    cmd,
 		"command_id": commandID,
-		"issued_at":  time.Now().UTC(),
+		"issued_at":  issued,
+		"agent_id":   agentID,
+	}
+	c := ctrlsign.Command{AgentID: agentID, Command: cmd, CommandID: commandID, IssuedAt: issued, Target: target}
+	if target != "" {
+		msg["target"] = target
 	}
 	if req != nil {
 		if req.DownloadURL != "" {
 			msg["download_url"] = req.DownloadURL
+			c.DownloadURL = req.DownloadURL
 		}
 		if req.ExpectedSHA != "" {
 			msg["expected_sha256"] = req.ExpectedSHA
+			c.ExpectedSHA = req.ExpectedSHA
 		}
 		if req.TargetVer != "" {
 			msg["target_version"] = req.TargetVer
+			c.TargetVer = req.TargetVer
 		}
 		if req.Signature != "" {
 			msg["signature"] = req.Signature
+			c.ReleaseSig = req.Signature
 		}
+	}
+	if controlSigner != nil {
+		msg["ctrl_sig"] = controlSigner.SignCommand(c)
 	}
 	payload, _ := json.Marshal(msg)
 	return payload
@@ -117,11 +145,10 @@ func validateUpdateRequest(req *commandRequest) string {
 func (h *AgentRemoteHandler) BroadcastRestart(w http.ResponseWriter, r *http.Request) {
 	agents := h.hub.ConnectedAgents()
 	commandID := uuid.New().String()
-	payload := buildCommandPayload("restart", commandID, nil)
 
 	delivered := 0
 	for _, id := range agents {
-		if h.hub.SendToAgent(id, payload) {
+		if h.hub.SendToAgent(id, buildCommandPayload(id, "restart", commandID, nil, "")) {
 			delivered++
 		}
 	}
@@ -171,11 +198,10 @@ func (h *AgentRemoteHandler) groupCommand(w http.ResponseWriter, r *http.Request
 	}
 
 	commandID := uuid.New().String()
-	payload := buildCommandPayload(cmd, commandID, req)
 
 	delivered := 0
 	for _, id := range agentIDs {
-		if h.hub.IsConnected(id) && h.hub.SendToAgent(id, payload) {
+		if h.hub.IsConnected(id) && h.hub.SendToAgent(id, buildCommandPayload(id, cmd, commandID, req, "")) {
 			delivered++
 		}
 	}
@@ -221,7 +247,7 @@ func (h *AgentRemoteHandler) sendCommand(w http.ResponseWriter, r *http.Request,
 	}
 
 	commandID := uuid.New().String()
-	payload := buildCommandPayload(cmd, commandID, req)
+	payload := buildCommandPayload(agentID, cmd, commandID, req, "")
 
 	delivered := h.hub.SendToAgent(agentID, payload)
 	if !delivered {
@@ -323,13 +349,7 @@ func (h *AgentRemoteHandler) sendQuarantineCommand(w http.ResponseWriter, r *htt
 	}
 
 	commandID := uuid.New().String()
-	payload, _ := json.Marshal(map[string]any{
-		"type":       "agent_command",
-		"command":    cmd,
-		"command_id": commandID,
-		"issued_at":  time.Now().UTC(),
-		"target":     body.Stored,
-	})
+	payload := buildCommandPayload(agentID, cmd, commandID, nil, body.Stored)
 
 	delivered := h.hub.SendToAgent(agentID, payload)
 	if !delivered {
