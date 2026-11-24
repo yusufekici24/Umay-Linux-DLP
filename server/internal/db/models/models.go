@@ -136,16 +136,21 @@ type AppSetting struct {
 }
 
 type AdminUser struct {
-	ID           string     `gorm:"type:uuid;primaryKey" json:"id"`
-	Username     string     `gorm:"not null;uniqueIndex" json:"username"`
-	Email        string     `gorm:"uniqueIndex" json:"email"`
-	PasswordHash string     `gorm:"not null" json:"-"`
-	Role         string     `gorm:"default:'analyst'" json:"role"`
-	Active       bool       `gorm:"default:true" json:"active"`
-	LastLogin    *time.Time `json:"last_login"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID           string `gorm:"type:uuid;primaryKey" json:"id"`
+	Username     string `gorm:"not null;uniqueIndex" json:"username"`
+	Email        string `gorm:"uniqueIndex" json:"email"`
+	PasswordHash string `gorm:"not null" json:"-"`
+	Role         string `gorm:"default:'analyst'" json:"role"`
+	Active       bool   `gorm:"default:true" json:"active"`
+	// AuthSource hesabın kimlik kaynağı: "local" (parolalı) | "ldap". Mevcut
+	// kayıtlar AutoMigrate ile "local" olur (LDAP'a düşme yalnızca "ldap" için).
+	AuthSource string     `gorm:"not null;default:'local'" json:"auth_source"`
+	LastLogin  *time.Time `json:"last_login"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
+
+const AuthSourceLDAP = "ldap"
 
 func (u *AdminUser) BeforeCreate(tx *gorm.DB) error {
 	if u.ID == "" {

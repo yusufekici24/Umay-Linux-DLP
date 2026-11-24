@@ -13,12 +13,50 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+const SESSION_KEYS = ['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user']
+
+function endSession() {
+  SESSION_KEYS.forEach((k) => localStorage.removeItem(k))
+  window.location.href = '/login'
+}
+
+// Eşzamanlı 401'lerde tek bir refresh çağrısı (refresh token tek kullanımlık).
+let refreshing: Promise<string> | null = null
+
+function refreshAccessToken(): Promise<string> {
+  if (!refreshing) {
+    const refresh = localStorage.getItem('dlp_refresh')
+    // Interceptor'sız çıplak axios: refresh'in kendi 401'i döngü yaratmasın.
+    refreshing = (refresh
+      ? axios.post<{ access_token: string; refresh_token: string }>(`${BASE}/api/v1/auth/refresh`, { refresh_token: refresh })
+      : Promise.reject(new Error('refresh token yok'))
+    )
+      .then(({ data }) => {
+        localStorage.setItem('dlp_token', data.access_token)
+        localStorage.setItem('dlp_refresh', data.refresh_token)
+        return data.access_token
+      })
+      .finally(() => { refreshing = null })
+  }
+  return refreshing
+}
+
 api.interceptors.response.use(
   (r) => r,
-  (err) => {
-    if (err.response?.status === 401) {
-      localStorage.removeItem('dlp_token')
-      window.location.href = '/login'
+  async (err) => {
+    const cfg = err.config as (typeof err.config & { _retried?: boolean }) | undefined
+    const isAuthCall = cfg?.url?.includes('/api/v1/auth/')
+    if (err.response?.status === 401 && cfg && !cfg._retried && !isAuthCall) {
+      cfg._retried = true
+      try {
+        const token = await refreshAccessToken()
+        cfg.headers.Authorization = `Bearer ${token}`
+        return api(cfg)
+      } catch {
+        endSession()
+      }
+    } else if (err.response?.status === 401 && !isAuthCall) {
+      endSession()
     }
     // Yetkisiz mutasyonda kullanıcıya sessiz kalma: sunucu mesajını göster.
     if (err.response?.status === 403 && err.config?.method !== 'get') {
@@ -180,6 +218,9 @@ export const authAPI = {
     return api.post<{ access_token: string; refresh_token: string; role: string; auth_method: string }>(
       '/api/v1/auth/login', body)
   },
+  // Sunucuda access+refresh jti'lerini iptal eder; hata olsa da çıkış yerelde yapılır.
+  logout: () =>
+    api.post('/api/v1/auth/logout', { refresh_token: localStorage.getItem('dlp_refresh') ?? '' }),
 }
 
 export const agentsAPI = {

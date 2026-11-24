@@ -133,14 +133,16 @@ sudo systemctl restart dlp-server    # yeniden başlat
 ### 4.1 İlk yönetici hesabı
 
 Sunucu ilk açılışında `admin` kullanıcısı **rastgele üretilmiş 20
-karakterlik parola** ile oluşturulur ve parola **yalnızca bir kez** sunucu
-loguna yazılır:
+karakterlik parola** ile oluşturulur. Parola loga yazılmaz; yalnızca 0600
+izinli bir dosyaya (`kullanıcı:parola`) yazılır
+(`/var/lib/dlp-server/initial-admin-password`, `ADMIN_PASSWORD_FILE` env ile
+değiştirilebilir):
 
 ```bash
-sudo journalctl -u dlp-server | grep -A8 "İLK KURULUM"
+sudo cat /var/lib/dlp-server/initial-admin-password
 ```
 
-Bu parolayı güvenli bir yere kaydedin. Panele giriş:
+Parolayı güvenli bir yere kaydedin ve girişten sonra dosyayı silin. Panele giriş:
 `https://<sunucu-ip>:9443`
 
 > İlk girişten sonra **Kullanıcılar** ekranından parolanızı değiştirmeniz ve

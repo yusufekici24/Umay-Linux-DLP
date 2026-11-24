@@ -12,6 +12,9 @@ fi
 
 mkdir -p "$CONFIG_DIR/certs"
 
+# Veri dizini: sır anahtarı (secret.key) ve ilk admin parola dosyası burada tutulur.
+install -d -o dlp-server -g dlp-server -m 750 /var/lib/dlp-server /var/log/dlp-server
+
 if [ ! -f "$CONFIG_FILE" ]; then
     if [ -f "$INSTALL_DIR/config.ini" ]; then
         cp "$INSTALL_DIR/config.ini" "$CONFIG_FILE"
@@ -73,3 +76,4 @@ echo "1. /etc/dlp-server/config.env dosyasını düzenleyin (DB_PASSWORD vb.)."
 echo "2. Sertifikaları /etc/dlp-server/certs/ dizinine kopyalayın."
 echo "3. PostgreSQL veritabanını oluşturun: createdb linuxdlp"
 echo "4. Servisi başlatın: systemctl start dlp-server"
+echo "5. İlk admin parolası: sudo cat /var/lib/dlp-server/initial-admin-password (girişten sonra silin)"

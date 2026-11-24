@@ -190,18 +190,14 @@ fi
 if [ "$DEPLOY_MODE" = "1" ]; then
     step "Admin Girişi"
     echo ""
-    ADMIN_LOG=$(_SSH "sudo journalctl -u dlp-server -n 200 --no-pager 2>/dev/null | grep -A6 'İLK KURULUM' | head -20" 2>/dev/null || echo "")
+    ADMIN_PASS=$(_SSH "sudo cat /var/lib/dlp-server/initial-admin-password 2>/dev/null" 2>/dev/null || echo "")
 
-    if [ -n "$ADMIN_LOG" ]; then
-        echo -e "${GREEN}$ADMIN_LOG${NC}"
+    if [ -n "$ADMIN_PASS" ]; then
+        echo -e "${GREEN}İlk admin (kullanıcı:parola): $ADMIN_PASS${NC}"
+        warn "Girişten sonra sunucuda silin: sudo rm /var/lib/dlp-server/initial-admin-password"
     else
-        ADMIN_PASS=$(_SSH "sudo journalctl -u dlp-server --no-pager 2>/dev/null | grep 'Şifre' | tail -1 | awk '{print \$NF}'" 2>/dev/null || echo "")
-        if [ -z "$ADMIN_PASS" ]; then
-            warn "Admin şifresi log'da bulunamadı."
-            warn "Şifreyi görmek için:"
-            echo "  ssh $REMOTE_USER@$REMOTE_IP"
-            echo "  sudo journalctl -u dlp-server --no-pager | grep -A8 'İLK KURULUM'"
-        fi
+        warn "Admin parola dosyası bulunamadı (zaten oluşturulmuş ve silinmiş olabilir)."
+        warn "Dosya: ssh $REMOTE_USER@$REMOTE_IP 'sudo cat /var/lib/dlp-server/initial-admin-password'"
     fi
 fi
 
@@ -220,7 +216,7 @@ if [ "$DEPLOY_MODE" = "1" ]; then
 echo -e "${GREEN}║${NC}  Admin şifresi yukarıda gösterildi.                   ${GREEN}║${NC}"
 echo -e "${GREEN}║${NC}  Göremediyseniz:                                      ${GREEN}║${NC}"
 printf "${GREEN}║${NC}    ssh %-50s${GREEN}║${NC}\n" "$REMOTE_USER@$REMOTE_IP"
-echo -e "${GREEN}║${NC}    sudo journalctl -u dlp-server | grep -A8 KURULUM   ${GREEN}║${NC}"
+echo -e "${GREEN}║${NC}    sudo cat /var/lib/dlp-server/initial-admin-password${GREEN}║${NC}"
 fi
 echo -e "${GREEN}╠══════════════════════════════════════════════════════════╣${NC}"
 echo -e "${GREEN}║${NC}  Yeni agent sertifikası:                              ${GREEN}║${NC}"
