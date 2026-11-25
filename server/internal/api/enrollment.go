@@ -350,5 +350,7 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"cert":    string(certPEM),
 		"ca_cert": string(caCertPEM),
+		// Kontrol imza anahtarının public kısmı: ajan ilk kayıtta sabitler (TOFU, O12).
+		"control_pub": ControlPublicKeyB64(),
 	})
 }

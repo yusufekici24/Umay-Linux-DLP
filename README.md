@@ -1,6 +1,6 @@
 # LinuxDLP — Kurumsal Veri Sızıntısı Önleme Platformu
 
-**Sürüm: 1.2.0** (agent + server)
+**Sürüm: 1.3.0** (agent + server)
 
 LinuxDLP, Linux istemciler üzerinde çalışan hafif bir **ajan** ile bu ajanları merkezi
 olarak yöneten bir **sunucu** ve **web yönetim panelinden** oluşan, uçtan uca veri
@@ -9,8 +9,11 @@ kredi kartı, IBAN, sağlık verisi, kurumsal gizli belgeler vb.) dosya, USB, a�
 yazıcı, e-posta ve komut kanalları üzerinden kurum dışına çıkmasını **tespit eder,
 kayıt altına alır, alarm üretir ve dosya olaylarında ihlal eden dosyayı (yazıldıktan sonra) karantinaya alır.**
 
-> **Önemli:** LinuxDLP bir tespit/raporlama ürünüdür; gerçek zamanlı işlem engelleme
-> yapmaz. Yalnızca dosya olaylarında ihlal eden dosya yazıldıktan sonra karantinaya alınır.
+> **Önemli:** LinuxDLP ağırlıklı olarak bir tespit/raporlama ürünüdür. Gerçek önleme
+> yalnızca şunlardadır: USB aygıt denetimi (izin listesi dışı aygıtı yetkisizleştirme /
+> salt okunur yapma), USB ortamına içerikten bağımsız yazma engeli (fanotify), CUPS
+> yazdırma işi iptali (best-effort) ve dosya olaylarında yazıldıktan sonra karantina.
+> İçerik tabanlı "yazmadan önce engelleme" mümkün değildir.
 > Kanal bazında davranış: [docs/KANAL-DAVRANIS-MATRISI.md](docs/KANAL-DAVRANIS-MATRISI.md).
 
 > Bu doküman ürünü bütün olarak tanıtır. Bileşen bazlı ayrıntılar için:
@@ -91,7 +94,7 @@ gerçek zamanlı) ve görüntü/OCR.
 ve kısmi kopyaları (≥%60 parça kesişimi) belge sunucuya gönderilmeden tespit eder.
 
 **Politika ve aksiyon:** Kapsam **Global / Grup / Ajan**; aksiyonlar `log` (kaydet),
-`alert` (alarm), `block` (dosya olaylarında yazıldıktan sonra karantinaya al; diğer kanallarda yalnızca raporlar — bkz. [kanal matrisi](docs/KANAL-DAVRANIS-MATRISI.md)), `notify` (kullanıcıya bildir) ve
+`alert` (alarm), `block` (dosya olaylarında yazıldıktan sonra karantinaya al; yazdırma işini iptal eder; diğer kanallarda yalnızca raporlar — bkz. [kanal matrisi](docs/KANAL-DAVRANIS-MATRISI.md)), `notify` (kullanıcıya bildir) ve
 `justify` (kullanıcıdan gerekçe iste). Ürün, hazır gelen **21 kurallı KVKK & güvenlik
 politika seti** ve panel içi şablonlarla (KVKK, PCI, kaynak kodu, gizli belge) devreye girer.
 
@@ -268,7 +271,7 @@ make bump                       # agent + server patch sürümünü artır
 
 ### Sürümleme ve değişiklik günlüğü
 
-Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.2.0**).
+Sürümleme tek kaynaktan yönetilir: `agent/VERSION` ve `server/VERSION` (şu an **1.3.0**).
 Paketler benzersiz sürümle damgalanır; aynı sürümün yeniden kurulumunda mevcut
 enrollment korunur.
 

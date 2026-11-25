@@ -70,11 +70,11 @@ func (h *AuthHandler) PublicKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type loginResponse struct {
-	AccessToken  string    `json:"access_token,omitempty"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at,omitzero"`
-	Role         string    `json:"role,omitempty"`
-	AuthMethod   string    `json:"auth_method,omitempty"`
+	// Refresh token JSON'da dönmez; yalnızca HttpOnly cookie'dedir (O16).
+	AccessToken string    `json:"access_token,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+	Role        string    `json:"role,omitempty"`
+	AuthMethod  string    `json:"auth_method,omitempty"`
 	// MFA: parola doğru, kod bekleniyor (token yok; /auth/mfa ile tamamlanır).
 	MFARequired bool   `json:"mfa_required,omitempty"`
 	MFATicket   string `json:"mfa_ticket,omitempty"`
@@ -82,6 +82,35 @@ type loginResponse struct {
 	MFASetupRequired bool `json:"mfa_setup_required,omitempty"`
 	// RecoveryCodes yalnızca MFA etkinleştirme yanıtında, bir kez gösterilir.
 	RecoveryCodes []string `json:"recovery_codes,omitempty"`
+}
+
+// refreshCookieName/Path: refresh token yalnızca auth uçlarına gönderilir (HttpOnly: JS okuyamaz).
+const (
+	refreshCookieName = "dlp_refresh"
+	refreshCookiePath = "/api/v1/auth"
+)
+
+// refreshCookie maxAge<=0 ise çerezi siler. Strict+Path kısıtı ve Origin kontrolü (auth.RequireSameOrigin) CSRF'e karşıdır.
+func refreshCookie(token string, maxAge time.Duration) *http.Cookie {
+	c := &http.Cookie{Name: refreshCookieName, Value: token, Path: refreshCookiePath,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: int(maxAge.Seconds())}
+	if maxAge <= 0 {
+		c.Value, c.MaxAge = "", -1
+	}
+	return c
+}
+
+// refreshTokenFrom cookie'den okur; geçiş için (bir sürüm, 1.3'te kaldırılacak) gövdedeki
+// refresh_token da kabul edilir — eski web istemcisi açık oturumları kopmasın.
+func refreshTokenFrom(w http.ResponseWriter, r *http.Request) string {
+	if c, err := r.Cookie(refreshCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
+	return req.RefreshToken
 }
 
 // auditLoginFailure başarısız girişi yazar (parola ASLA yazılmaz); reason: parola|kilit|mfa.
@@ -294,9 +323,10 @@ func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *m
 			extractIP(r), "giriş başarılı: method="+method)
 	}
 
+	maxAge := min(h.sessionIdle(), time.Until(authTime.Add(auth.MaxSessionLifetime)))
+	http.SetCookie(w, refreshCookie(refreshToken, maxAge))
 	writeJSON(w, http.StatusOK, loginResponse{
 		AccessToken:      accessToken,
-		RefreshToken:     refreshToken,
 		ExpiresAt:        exp,
 		Role:             user.Role,
 		AuthMethod:       method,
@@ -306,14 +336,9 @@ func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *m
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	claims, err := h.jwtMgr.VerifyRefresh(r.Context(), req.RefreshToken)
+	claims, err := h.jwtMgr.VerifyRefresh(r.Context(), refreshTokenFrom(w, r))
 	if err != nil {
+		http.SetCookie(w, refreshCookie("", 0)) // bayat çerezi temizle
 		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
 		return
 	}
@@ -335,19 +360,17 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
-
+	refresh := refreshTokenFrom(w, r)
+	http.SetCookie(w, refreshCookie("", 0))
 	g := h.jwtMgr.Guard()
 	if c := auth.GetClaims(r.Context()); c != nil && c.ExpiresAt != nil {
 		g.Revoke(r.Context(), c.ID, c.ExpiresAt.Time)
-		if req.RefreshToken != "" {
-			if rc, err := h.jwtMgr.Verify(req.RefreshToken); err == nil && rc.Typ == auth.TypRefresh && rc.ActorID == c.ActorID {
+		if refresh != "" {
+			if rc, err := h.jwtMgr.Verify(refresh); err == nil && rc.Typ == auth.TypRefresh && rc.ActorID == c.ActorID {
 				g.Revoke(r.Context(), rc.ID, rc.ExpiresAt.Time)
 			}
 		}
+		SharedEventBroker().CloseUser(c.ActorID) // açık SSE akışlarını kapat
 		writeAudit(h.db, "admin", c.ActorID, "auth.logout", "session", "", extractIP(r), "çıkış")
 	}
 	w.WriteHeader(http.StatusNoContent)

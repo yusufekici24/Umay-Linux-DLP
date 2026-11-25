@@ -14,6 +14,16 @@ type Config struct {
 	Agent    AgentConfig    `yaml:"agent"`
 	Monitor  MonitorConfig  `yaml:"monitor"`
 	Reporter ReporterConfig `yaml:"reporter"`
+	Policy   PolicyConfig   `yaml:"policy"`
+}
+
+// PolicyConfig imzalı politika için yerel taban (O12); boşsa davranış değişmez.
+type PolicyConfig struct {
+	// MinRules: politikada bundan az kural varsa BaselineFile'daki kurallar eklenir.
+	// BaselineFile verilip MinRules 0 ise eşik 1'dir.
+	MinRules int `yaml:"min_rules"`
+	// BaselineFile: PolicyRule JSON dizisi içeren dosya (root:dlp-agent, ajan yazamaz).
+	BaselineFile string `yaml:"baseline_file"`
 }
 
 type ServerConfig struct {

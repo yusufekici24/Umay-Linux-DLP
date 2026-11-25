@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DLPEvent } from '../api/client'
+import { authAPI, hasAccessToken, type DLPEvent } from '../api/client'
 
 const BASE = import.meta.env.VITE_API_URL ?? ''
 
 // SSE canlı olay akışı: sunucudaki /api/v1/events/stream ucuna EventSource ile
 // bağlanır ve yeni olayları anlık iletir. EventSource header gönderemediğinden
-// JWT query param olarak eklenir. Bağlantı koparsa otomatik yeniden bağlanır.
+// 30 sn'lik tek kullanımlık bilet (stream-ticket) query param olarak eklenir; access
+// token URL'ye girmez. Bağlantı koparsa yeni biletle otomatik yeniden bağlanır.
 export function useEventStream(onEvent: (e: DLPEvent) => void, enabled = true) {
   const [connected, setConnected] = useState(false)
   const cbRef = useRef(onEvent)
@@ -13,17 +14,22 @@ export function useEventStream(onEvent: (e: DLPEvent) => void, enabled = true) {
 
   useEffect(() => {
     if (!enabled) return
-    const token = localStorage.getItem('dlp_token')
-    if (!token) return
+    if (!hasAccessToken()) return
 
     let es: EventSource | null = null
     let retry: ReturnType<typeof setTimeout> | null = null
     let closed = false
 
-    function connect() {
-      // Yeniden bağlanmada güncel (refresh edilmiş) token kullanılır.
-      const cur = localStorage.getItem('dlp_token') ?? token!
-      es = new EventSource(`${BASE}/api/v1/events/stream?access_token=${encodeURIComponent(cur)}`)
+    async function connect() {
+      let ticket: string
+      try {
+        ticket = (await authAPI.streamTicket()).data.ticket
+      } catch {
+        if (!closed) retry = setTimeout(connect, 5000)
+        return
+      }
+      if (closed) return
+      es = new EventSource(`${BASE}/api/v1/events/stream?ticket=${encodeURIComponent(ticket)}`)
       es.onopen = () => setConnected(true)
       es.addEventListener('dlp_event', (ev) => {
         try {

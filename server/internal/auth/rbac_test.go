@@ -78,7 +78,8 @@ func TestAllowedMatrix(t *testing.T) {
 // Her mutasyon rotası Operate/AdminOnly/Personal olmalı; Read olamaz.
 func TestMutationsNeverReadLevel(t *testing.T) {
 	for k, r := range Rules {
-		if !strings.HasPrefix(k, "GET ") && r.Level == Read {
+		// stream-ticket POST ama veri değiştirmez (kısa ömürlü bilet üretir; EventSource GET'e bilet gerekir).
+		if !strings.HasPrefix(k, "GET ") && r.Level == Read && k != "POST /api/v1/events/stream-ticket" {
 			t.Errorf("mutasyon rotası Read seviyesinde: %s", k)
 		}
 		if (r.Level == Read || r.Level == Operate) && len(r.Screens) == 0 {

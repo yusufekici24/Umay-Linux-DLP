@@ -25,6 +25,7 @@ import (
 	"github.com/linuxdlp/server/internal/bootstrap"
 	"github.com/linuxdlp/server/internal/cache"
 	srvconfig "github.com/linuxdlp/server/internal/config"
+	"github.com/linuxdlp/server/internal/ctrlsign"
 	"github.com/linuxdlp/server/internal/db"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/kerb"
@@ -64,6 +65,19 @@ func main() {
 	if err := secret.Init(secretKeyFile); err != nil {
 		log.Fatal().Err(err).Msg("sır şifreleme başlatılamadı (DLP_SECRET_KEY / SECRET_KEY_FILE kontrol edin)")
 	}
+
+	// Kontrol imza anahtarı (O12): politika ve yüksek etkili komutları imzalar.
+	// Yoksa üretilir; ajanlar public kısmını ilk kayıtta sabitler. Yedeğe dahil
+	// edin: kaybolursa filodaki ajanlar yeni anahtarı reddeder.
+	ctrlKeyFile := os.Getenv("CONTROL_SIGN_KEY_FILE")
+	if ctrlKeyFile == "" {
+		ctrlKeyFile = "/var/lib/dlp-server/control_sign.key"
+	}
+	ctrlSigner, err := ctrlsign.LoadOrCreate(ctrlKeyFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("kontrol imza anahtarı yüklenemedi/üretilemedi")
+	}
+	api.SetControlSigner(ctrlSigner)
 
 	gormDB, err := db.Connect(db.Config{
 		Host: cfg.DB.Host, Port: cfg.DB.Port,
@@ -192,7 +206,7 @@ func main() {
 	}
 	rawRedis := cache.NewRawRedis(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB, numWorkers+10)
 	// SSE canlı olay yayıncısı: worker olay işleyince panele anında iletir.
-	eventBroker := api.SharedEventBroker()
+	eventBroker := api.SharedEventBroker().WithGuard(guard)
 	workerPool := worker.NewPool(numWorkers, gormDB, rawRedis, searchClient, notifier).
 		WithPublisher(eventBroker.PublishEvent)
 	ctx, cancelWorkers := context.WithCancel(context.Background())
@@ -337,8 +351,8 @@ func main() {
 	adminMux.Handle("POST /api/v1/me/mfa/disable", jwtMiddleware(http.HandlerFunc(authHandler.MFADisable)))
 	adminMux.Handle("POST /api/v1/users/{id}/mfa/reset", jwtMiddleware(http.HandlerFunc(userHandler.MFAReset)))
 
-	adminMux.Handle("POST /api/v1/auth/refresh", auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh)))
-	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(http.HandlerFunc(authHandler.Logout)))
+	adminMux.Handle("POST /api/v1/auth/refresh", auth.RequireSameOrigin(auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh))))
+	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(auth.RequireSameOrigin(http.HandlerFunc(authHandler.Logout))))
 	adminMux.HandleFunc("GET /api/v1/auth/pubkey", authHandler.PublicKey)
 
 	adminMux.HandleFunc("GET /api/v1/auth/kerberos", authHandler.KerberosLogin)
@@ -410,7 +424,9 @@ func main() {
 
 	adminMux.Handle("GET /api/v1/events", jwtMiddleware(http.HandlerFunc(eventHandler.List)))
 	// SSE canlı olay akışı (EventSource → query token kabul eder)
-	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(requirePerm(http.HandlerFunc(eventBroker.Stream))))
+	adminMux.Handle("POST /api/v1/events/stream-ticket", jwtMiddleware(http.HandlerFunc(eventBroker.StreamTicket)))
+	// Akış JWT yerine kısa ömürlü tek kullanımlık biletle açılır (bilet jwtMiddleware+Rules'tan geçerek alınır).
+	adminMux.HandleFunc("GET /api/v1/events/stream", eventBroker.Stream)
 	adminMux.Handle("GET /api/v1/events/dead-letter", jwtMiddleware(http.HandlerFunc(eventHandler.DeadLetterStatus)))
 	adminMux.Handle("POST /api/v1/events/dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.DeadLetterRequeue))))
 	adminMux.Handle("POST /api/v1/events/index-dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.IndexDeadLetterRequeue))))
@@ -463,6 +479,7 @@ func main() {
 	adminMux.Handle("GET /api/v1/reports/rule-detail", jwtMiddleware(http.HandlerFunc(reportHandler.RuleReport)))
 
 	adminMux.Handle("GET /api/v1/audit", jwtMiddleware(http.HandlerFunc(auditHandler.List)))
+	adminMux.Handle("GET /api/v1/audit/verify", jwtMiddleware(http.HandlerFunc(auditHandler.Verify)))
 
 	adminMux.Handle("GET /api/v1/me", jwtMiddleware(http.HandlerFunc(rbacHandler.Me)))
 	adminMux.Handle("GET /api/v1/rbac/roles", jwtMiddleware(requireAdmin(http.HandlerFunc(rbacHandler.ListRoles))))

@@ -201,6 +201,28 @@ reporter:
 
 ---
 
+### 6.1 İmzalı kontrol kanalı ve güvenli güncelleme (Faz 2)
+
+- **Kontrol imzası (O12):** Sunucu politikayı (`GET /policies/active` zarfı) ve tüm komutları
+  ayrı bir Ed25519 anahtarıyla imzalar (`/var/lib/dlp-server/control_sign.key`, otomatik üretilir;
+  yedeğe dahil edin). Ajan public anahtarı enrollment'ta `DataDir/control_pub.pem` olarak sabitler
+  (TOFU); pin'siz mevcut ajan ilk imzalı politikada sabitler (loglanır). Farklı anahtar reddedilir.
+  **Anahtar rotasyonu yoktur:** anahtar değişirse ajanlar yeniden kaydedilmeli (enroll pin'in üzerine
+  yazar) ya da `control_pub.pem` silinip yeniden sabitlenmelidir. Politika `version`'ı (zarf sürümü,
+  üretim zamanı) monotondur ve `policy_state.json`'da kalıcıdır; geri alınamaz. Sunucu saati
+  geri alınırsa ajanlarda `policy_state.json` silinmelidir. İmzasız `policy_update`/
+  `feature_flags_update`/`fingerprint_sync` WS mesajları uygulanmaz, yalnızca imzalı politikayı
+  yeniden çekmeyi tetikler. Görülen `command_id` listesi `replay_seen.json`'da kalıcıdır (15 dk, 1024 kayıt).
+- **Yerel taban (opsiyonel):** `policy.min_rules` / `policy.baseline_file` (PolicyRule JSON dizisi,
+  ajan yazamayacak şekilde root sahipli). İmzalı politika eşiğin altındaysa taban kurallar eklenir ve
+  `policy_baseline_enforced` olayı üretilir; taban yetersizse politika reddedilir (`policy_rejected`).
+- **Güncelleme (O11):** ajan imzayı doğrular, binary'yi `/var/lib/dlp-agent/update/staged` altına
+  indirip `request.json` yazar; `dlp-agent-update.path` → `dlp-agent-update.service` (root,
+  `dlp-agent-updater`) imzayı ve sürümü yeniden doğrular, yalnızca daha yeni sürümü kabul eder (eşit/eski
+  reddedilir, `allow_downgrade` yoktur), yedekler (`/usr/bin/dlp-agent.bak`), atomik yerleştirir,
+  ajanı yeniden başlatır ve 60 sn içinde `/health` 200 vermezse yedeğe döner. Sonuç
+  `update/result.json` ile bir sonraki açılışta sunucuya raporlanır.
+
 ## 7. Operasyon ve Sorun Giderme
 
 ```bash
