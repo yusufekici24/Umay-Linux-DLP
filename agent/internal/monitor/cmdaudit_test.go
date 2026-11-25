@@ -28,9 +28,9 @@ func TestClassify(t *testing.T) {
 func TestCommandBase(t *testing.T) {
 	cases := map[string]string{
 		"/usr/sbin/useradd -m yeniuser": "useradd",
-		"sudo su -":                  "sudo",
-		"curl https://x":             "curl",
-		"dd":                         "dd",
+		"sudo su -":                     "sudo",
+		"curl https://x":                "curl",
+		"dd":                            "dd",
 	}
 	for cmdline, want := range cases {
 		if got := commandBase(cmdline); got != want {

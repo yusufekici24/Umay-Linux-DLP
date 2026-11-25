@@ -4,17 +4,23 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/linuxdlp/server/internal/auth"
 	"github.com/linuxdlp/server/internal/db/models"
 	dlpldap "github.com/linuxdlp/server/internal/ldap"
 	"github.com/linuxdlp/server/internal/secret"
 	"github.com/rs/zerolog/log"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
 type LDAPHandler struct {
 	db      *gorm.DB
 	ldapCfg func() (*dlpldap.Config, error)
+	guard   *auth.Guard
+}
+
+func (h *LDAPHandler) WithGuard(g *auth.Guard) *LDAPHandler {
+	h.guard = g
+	return h
 }
 
 func NewLDAPHandler(db *gorm.DB) *LDAPHandler {
@@ -92,7 +98,11 @@ func (h *LDAPHandler) ImportUser(w http.ResponseWriter, r *http.Request) {
 	var existing models.AdminUser
 	err = h.db.Where("username = ?", ldapUser.Username).First(&existing).Error
 	if err == nil {
-
+		if existing.AuthSource != models.AuthSourceLDAP {
+			writeError(w, http.StatusConflict, "aynı adlı yerel hesap var; LDAP'a çevrilemez")
+			return
+		}
+		h.guard.Invalidate(existing.ID)
 		h.db.Model(&existing).Updates(map[string]any{
 			"role":   req.Role,
 			"email":  ldapUser.Email,
@@ -105,13 +115,14 @@ func (h *LDAPHandler) ImportUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dummyHash, _ := bcrypt.GenerateFromPassword([]byte("ldap-auth-only"), bcrypt.MinCost)
+	dummyHash := unusableHash()
 	user := models.AdminUser{
 		Username:     ldapUser.Username,
 		Email:        ldapUser.Email,
-		PasswordHash: string(dummyHash),
+		PasswordHash: dummyHash,
 		Role:         req.Role,
 		Active:       true,
+		AuthSource:   models.AuthSourceLDAP,
 	}
 	if err := h.db.Create(&user).Error; err != nil {
 		writeError(w, http.StatusConflict, "kullanıcı oluşturulamadı")

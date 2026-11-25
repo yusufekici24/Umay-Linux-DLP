@@ -18,6 +18,9 @@ import (
 const adminUsername = "admin"
 
 func Run(db *gorm.DB) error {
+	if err := migrateLegacyDirectoryAccounts(db); err != nil {
+		return fmt.Errorf("dizin hesabı göçü hatası: %w", err)
+	}
 	if err := ensureAdmin(db); err != nil {
 		return fmt.Errorf("admin bootstrap hatası: %w", err)
 	}
@@ -82,6 +85,16 @@ func ensureAdmin(db *gorm.DB) error {
 		return err
 	}
 
+	// Parola loga/stdout'a (journal) yazılmaz; yalnızca 0600 dosyaya. Dosya
+	// kullanıcı oluşturulmadan önce yazılır: yazılamazsa admin parolasız kalmaz.
+	passFile := os.Getenv("ADMIN_PASSWORD_FILE")
+	if passFile == "" {
+		passFile = "/var/lib/dlp-server/initial-admin-password"
+	}
+	if err := os.WriteFile(passFile, []byte(adminUsername+":"+password+"\n"), 0o600); err != nil {
+		return fmt.Errorf("ilk admin parolası dosyaya yazılamadı (%s; ADMIN_PASSWORD_FILE ile değiştirilebilir): %w", passFile, err)
+	}
+
 	admin := models.AdminUser{
 		Username:     adminUsername,
 		Email:        "admin@localhost",
@@ -93,23 +106,10 @@ func ensureAdmin(db *gorm.DB) error {
 		return err
 	}
 
-	banner := fmt.Sprintf(`
-╔══════════════════════════════════════════════════════╗
-║           LinuxDLP - İLK KURULUM BİLGİSİ            ║
-╠══════════════════════════════════════════════════════╣
-║  Kullanıcı adı : %-35s║
-║  Şifre        : %-35s║
-║                                                      ║
-║  Bu şifreyi hemen kaydedin!                          ║
-║  Bir daha gösterilmeyecek.                           ║
-╚══════════════════════════════════════════════════════╝
-`, adminUsername, password)
-
-	fmt.Fprintln(os.Stdout, banner)
 	log.Warn().
 		Str("username", adminUsername).
-		Str("admin_password", password).
-		Msg("İLK KURULUM: admin şifresi")
+		Str("password_file", passFile).
+		Msg("İLK KURULUM: admin şifresi dosyaya yazıldı; okuyup girişten sonra silin")
 
 	return nil
 }
@@ -289,4 +289,60 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// legacyDirectoryPasswords 1.1.2 öncesi LDAP/Kerberos otomatik hesaplarına verilen
+// sabit (herkesçe bilinen) parolalar → hesabın gerçek kaynağı.
+var legacyDirectoryPasswords = map[string]string{
+	"ldap-auth-only":    models.AuthSourceLDAP,
+	"kerberos-sso-only": models.AuthSourceKerberos,
+}
+
+// migrateLegacyDirectoryAccounts eski dizin hesaplarını bulur: kaynağını düzeltir ve
+// bilinen sabit parolayı kullanılamaz bir özetle değiştirir. Aksi halde bu hesaplar
+// "local" sayılıp sabit parolayla yerel giriş yapılabilirdi. Sabit parolalar
+// bcrypt.MinCost ile üretildiği için yalnızca o maliyetteki özetler denenir.
+func migrateLegacyDirectoryAccounts(db *gorm.DB) error {
+	var users []models.AdminUser
+	if err := db.Where("auth_source = ? OR auth_source IS NULL OR auth_source = ''", "local").Find(&users).Error; err != nil {
+		return err
+	}
+	for _, u := range users {
+		source := legacyDirectorySource(u.PasswordHash)
+		if source == "" {
+			continue
+		}
+		hash, err := unusablePasswordHash()
+		if err != nil {
+			return err
+		}
+		if err := db.Model(&models.AdminUser{}).Where("id = ?", u.ID).
+			Updates(map[string]any{"auth_source": source, "password_hash": hash}).Error; err != nil {
+			return err
+		}
+		log.Info().Str("username", u.Username).Str("auth_source", source).Msg("eski dizin hesabı göç ettirildi (sabit parola kaldırıldı)")
+	}
+	return nil
+}
+
+// legacyDirectorySource özet bilinen sabit parolalardan birine aitse kaynağını, değilse "" döner.
+func legacyDirectorySource(hash string) string {
+	if c, err := bcrypt.Cost([]byte(hash)); err != nil || c != bcrypt.MinCost {
+		return ""
+	}
+	for pw, source := range legacyDirectoryPasswords {
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil {
+			return source
+		}
+	}
+	return ""
+}
+
+func unusablePasswordHash() (string, error) {
+	p, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.MinCost)
+	return string(h), err
 }

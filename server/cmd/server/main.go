@@ -4,6 +4,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	stdlog "log"
 	"log/syslog"
@@ -32,8 +33,8 @@ import (
 	"github.com/linuxdlp/server/internal/revoke"
 	"github.com/linuxdlp/server/internal/search"
 	"github.com/linuxdlp/server/internal/secret"
-	"github.com/linuxdlp/server/internal/version"
 	"github.com/linuxdlp/server/internal/telemetry"
+	"github.com/linuxdlp/server/internal/version"
 	"github.com/linuxdlp/server/internal/worker"
 	"github.com/linuxdlp/server/internal/ws"
 	"github.com/rs/zerolog"
@@ -61,7 +62,7 @@ func main() {
 		secretKeyFile = "/var/lib/dlp-server/secret.key"
 	}
 	if err := secret.Init(secretKeyFile); err != nil {
-		log.Warn().Err(err).Msg("sır şifreleme başlatılamadı, hassas ayarlar düz metin saklanacak")
+		log.Fatal().Err(err).Msg("sır şifreleme başlatılamadı (DLP_SECRET_KEY / SECRET_KEY_FILE kontrol edin)")
 	}
 
 	gormDB, err := db.Connect(db.Config{
@@ -94,6 +95,18 @@ func main() {
 		log.Fatal().Err(err).Msg("JWT public key yüklenemedi")
 	}
 	jwtMgr := auth.NewJWTManager(privateKey, publicKey)
+	// Token iptal listesi (Redis + bellek) ve kullanıcı var/aktif/rol kontrolü (≤30 sn önbellek).
+	guard := auth.NewGuard(redisClient, func(id string) (auth.UserState, error) {
+		var u models.AdminUser
+		if err := gormDB.Select("role", "active").First(&u, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return auth.UserState{}, auth.ErrUserNotFound
+			}
+			return auth.UserState{}, err
+		}
+		return auth.UserState{Role: u.Role, Active: u.Active}, nil
+	})
+	jwtMgr.SetGuard(guard)
 
 	hub := ws.NewHub()
 
@@ -229,9 +242,9 @@ func main() {
 	policyHandler := api.NewPolicyHandler(gormDB, hub)
 	alertHandler := api.NewAlertHandler(gormDB, notifier)
 	groupHandler := api.NewGroupHandler(gormDB)
-	userHandler := api.NewUserHandler(gormDB)
+	userHandler := api.NewUserHandler(gormDB).WithGuard(guard)
 	settingsHandler := api.NewSettingsHandler(gormDB, hub).WithKerberos(kerbProvider)
-	ldapHandler := api.NewLDAPHandler(gormDB)
+	ldapHandler := api.NewLDAPHandler(gormDB).WithGuard(guard)
 	reportHandler := api.NewReportHandler(gormDB)
 	auditHandler := api.NewAuditHandler(gormDB)
 	rbacHandler := api.NewRBACHandler(gormDB)
@@ -261,7 +274,12 @@ func main() {
 	}
 	agentPackageHandler := api.NewAgentPackageHandler(gormDB, agentDebPath)
 
-	jwtMiddleware := auth.RequireJWT(jwtMgr)
+	// JWT + rota bazlı izin (auth.Rules, fail-closed): jwtMiddleware ile sarılan
+	// her rota Rules'ta tanımlı olmak zorundadır.
+	requirePerm := auth.RequirePermission(rbacHandler.ScreensForRole)
+	jwtMiddleware := func(next http.Handler) http.Handler {
+		return auth.RequireJWT(jwtMgr)(requirePerm(next))
+	}
 	requireAdmin := auth.RequireRole("admin")
 	loginRateLimiter := auth.LoginRateLimiter(redisClient, nil)
 
@@ -305,6 +323,8 @@ func main() {
 
 	adminMux.Handle("POST /api/v1/auth/login", loginRateLimiter(http.HandlerFunc(authHandler.Login)))
 
+	adminMux.Handle("POST /api/v1/auth/refresh", auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh)))
+	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(http.HandlerFunc(authHandler.Logout)))
 	adminMux.HandleFunc("GET /api/v1/auth/pubkey", authHandler.PublicKey)
 
 	adminMux.HandleFunc("GET /api/v1/auth/kerberos", authHandler.KerberosLogin)
@@ -375,7 +395,7 @@ func main() {
 
 	adminMux.Handle("GET /api/v1/events", jwtMiddleware(http.HandlerFunc(eventHandler.List)))
 	// SSE canlı olay akışı (EventSource → query token kabul eder)
-	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(http.HandlerFunc(eventBroker.Stream)))
+	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(requirePerm(http.HandlerFunc(eventBroker.Stream))))
 	adminMux.Handle("GET /api/v1/events/dead-letter", jwtMiddleware(http.HandlerFunc(eventHandler.DeadLetterStatus)))
 	adminMux.Handle("POST /api/v1/events/dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.DeadLetterRequeue))))
 	adminMux.Handle("POST /api/v1/events/index-dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.IndexDeadLetterRequeue))))
@@ -449,7 +469,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		authed := false
 		if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
-			if _, err := jwtMgr.Verify(strings.TrimPrefix(ah, "Bearer ")); err == nil {
+			if _, err := jwtMgr.Authenticate(r.Context(), strings.TrimPrefix(ah, "Bearer ")); err == nil {
 				authed = true
 			}
 		}
@@ -500,6 +520,10 @@ func main() {
 		Handler:   auth.SecurityHeaders(true)(auth.RequireNotRevoked(revokeStore.IsRevoked)(auth.MaxBodySize(10 << 20)(agentMux))),
 		TLSConfig: agentTLSCfg,
 		ErrorLog:  tlsErrLogger,
+		// Read/WriteTimeout yok: ajan politika akışı ve SSE uzun yaşar.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	adminTLSCfg, err := auth.AdminTLSConfig(cfg.TLS.ServerCertPath, cfg.TLS.ServerKeyPath)
@@ -516,6 +540,10 @@ func main() {
 		Handler:   auth.SecurityHeaders(false)(apiLimiter(auth.MaxBodySize(25 << 20)(adminMux))),
 		TLSConfig: adminTLSCfg,
 		ErrorLog:  tlsErrLogger,
+		// Read/WriteTimeout yok: SSE canlı akışı ve büyük yüklemeler bozulmasın.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {

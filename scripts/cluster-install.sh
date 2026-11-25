@@ -35,7 +35,9 @@ trap 'rm -rf "$WORKDIR"' EXIT
 
 OPENSEARCH_VERSION="2.13.0"
 CLUSTER_NAME="linuxdlp-cluster"
-SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=15 -o UserKnownHostsFile=/dev/null"
+# İlk bağlantıda host anahtarı kaydedilir (TOFU, ~/.ssh/known_hosts); sonradan değişirse bağlantı reddedilir.
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$HOME/.ssh/known_hosts" -o ConnectTimeout=15)
 
 # ---- zenity / CLI soru yardımcıları -------------------------------
 USE_ZENITY=0
@@ -129,7 +131,7 @@ for ((i=0; i<NODE_COUNT; i++)); do
     [ -z "${NODE_IP[$i]}" ] && error "IP boş olamaz"
     NODE_USER[$i]=$(ask_text "Düğüm $n SSH kullanıcısı" "root")
     if [ "$USE_PASS" = 1 ]; then
-        NODE_PASS[$i]=$(ask_password "Düğüm $n ($(echo ${NODE_IP[$i]})) SSH/sudo parolası")
+        NODE_PASS[$i]=$(ask_password "Düğüm $n (${NODE_IP[$i]}) SSH/sudo parolası")
     else
         NODE_PASS[$i]=""
     fi
@@ -193,21 +195,30 @@ CONFIRM=$(ask_choice "Kuruluma başlansın mı?" 0 "Evet, kur" "Hayır, iptal")
 # ---- SSH/SCP yardımcıları -----------------------------------------
 node_target() { echo "${NODE_USER[$1]}@${NODE_IP[$1]}"; }
 
-# Uzak komutu sudo ile çalıştır. Kök değilse parolayı sudo'ya stdin'den verir.
+# ssh/scp sarmalayıcıları: parola sshpass -e ile (ps'te görünmez).
+_ssh() { # _ssh <idx> <uzak komut>  (stdin uzak komuta iletilir)
+    local idx="$1"; shift
+    if [ "$USE_PASS" = 1 ]; then
+        SSHPASS="${NODE_PASS[$idx]}" sshpass -e ssh "${SSH_OPTS[@]}" "$(node_target "$idx")" "$@"
+    else
+        ssh "${SSH_OPTS[@]}" "$(node_target "$idx")" "$@"
+    fi
+}
+
+# Uzak komutu bağlanan kullanıcıyla (sudo'suz) çalıştır.
+node_run_user() { # node_run_user <idx> <komut>
+    _ssh "$1" "$2"
+}
+
+# Uzak komutu sudo ile çalıştır. Kök değilse parola sudo'ya stdin'den verilir
+# (uzak komut satırında/ps'te görünmez).
 node_run() { # node_run <idx> <komut...>
     local idx="$1"; shift
-    local tgt; tgt="$(node_target "$idx")"
     local cmd="$*"
-    local wrapped
     if [ "${NODE_USER[$idx]}" = "root" ]; then
-        wrapped="bash -c $(printf '%q' "$cmd")"
+        _ssh "$idx" "bash -c $(printf '%q' "$cmd")"
     else
-        wrapped="printf '%s\n' $(printf '%q' "${NODE_PASS[$idx]}") | sudo -S -p '' bash -c $(printf '%q' "$cmd")"
-    fi
-    if [ "$USE_PASS" = 1 ]; then
-        sshpass -p "${NODE_PASS[$idx]}" ssh $SSH_OPTS "$tgt" "$wrapped"
-    else
-        ssh $SSH_OPTS "$tgt" "$wrapped"
+        printf '%s\n' "${NODE_PASS[$idx]}" | _ssh "$idx" "sudo -S -p '' bash -c $(printf '%q' "$cmd")"
     fi
 }
 
@@ -215,9 +226,9 @@ node_push() { # node_push <idx> <yerel> <uzak_hedef_dizin>
     local idx="$1" src="$2" dst="$3"
     local tgt; tgt="$(node_target "$idx")"
     if [ "$USE_PASS" = 1 ]; then
-        sshpass -p "${NODE_PASS[$idx]}" scp $SSH_OPTS -r "$src" "$tgt:$dst"
+        SSHPASS="${NODE_PASS[$idx]}" sshpass -e scp "${SSH_OPTS[@]}" -r "$src" "$tgt:$dst"
     else
-        scp $SSH_OPTS -r "$src" "$tgt:$dst"
+        scp "${SSH_OPTS[@]}" -r "$src" "$tgt:$dst"
     fi
 }
 
@@ -335,6 +346,10 @@ plugins.security.audit.type: internal_opensearch
 plugins.security.restapi.roles_enabled: [ "all_access", "security_rest_api_access" ]
 EOF
 
+        # Uzakta 0700, bağlanan kullanıcıya ait geçici dizin (paylaşımlı/777 dizin YOK)
+        RT=$(node_run_user "$idx" "mktemp -d /tmp/dlp-os.XXXXXX") || error "$nname: uzak geçici dizin oluşturulamadı"
+        [[ "$RT" == /tmp/dlp-os.* ]] || error "$nname: beklenmeyen uzak dizin: $RT"
+
         # Uzak provizyon scripti
         cat > "$WORKDIR/$nname-provision.sh" <<PROV
 #!/bin/bash
@@ -350,7 +365,8 @@ if ! dpkg -l opensearch >/dev/null 2>&1; then
     apt-get install -y -qq curl gnupg apt-transport-https openssl
     curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp \
         | gpg --batch --yes --dearmor -o /usr/share/keyrings/opensearch-keyring.gpg
-    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg trusted=yes] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" \
+    chmod 644 /usr/share/keyrings/opensearch-keyring.gpg
+    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" \
         > /etc/apt/sources.list.d/opensearch.list
     apt-get update -qq
     OPENSEARCH_INITIAL_ADMIN_PASSWORD='$OS_ADMIN_PASS' apt-get install -y -qq opensearch=$OPENSEARCH_VERSION || \
@@ -359,14 +375,14 @@ fi
 
 # Demo sertifikalarını temizle, bizimkileri yerleştir
 install -d -o opensearch -g opensearch -m 0750 /etc/opensearch
-for f in $nname.crt $nname.key opensearch-ca.crt; do
-    install -o opensearch -g opensearch -m 0640 /tmp/dlp-os/\$f /etc/opensearch/\$f
+for f in $nname.crt opensearch-ca.crt; do
+    install -o opensearch -g opensearch -m 0640 $RT/\$f /etc/opensearch/\$f
 done
-chmod 0600 /etc/opensearch/$nname.key
+# Özel anahtar baştan 0600 (sahibi opensearch servisi) olarak yerleştirilir
+install -o opensearch -g opensearch -m 0600 $RT/$nname.key /etc/opensearch/$nname.key
 
 # opensearch.yml'i bizimkiyle değiştir (demo güvenlik satırlarını kaldır)
-cp /tmp/dlp-os/opensearch.yml /etc/opensearch/opensearch.yml
-chown opensearch:opensearch /etc/opensearch/opensearch.yml
+install -o opensearch -g opensearch -m 0640 $RT/opensearch.yml /etc/opensearch/opensearch.yml
 
 # Admin parolasını security index init için servise ortam değişkeni olarak ver
 install -d /etc/systemd/system/opensearch.service.d
@@ -382,13 +398,15 @@ echo "OpenSearch $nname yeniden başlatıldı"
 PROV
 
         # Dosyaları gönder ve çalıştır
-        node_run "$idx" "mkdir -p /tmp/dlp-os && chmod 777 /tmp/dlp-os" || error "$nname: /tmp/dlp-os oluşturulamadı"
-        node_push "$idx" "$CERTDIR/$nname.crt"        "/tmp/dlp-os/" || error "$nname: cert kopyalanamadı"
-        node_push "$idx" "$CERTDIR/$nname.key"        "/tmp/dlp-os/" || error "$nname: key kopyalanamadı"
-        node_push "$idx" "$CERTDIR/opensearch-ca.crt" "/tmp/dlp-os/" || error "$nname: CA kopyalanamadı"
-        node_push "$idx" "$WORKDIR/$nname-opensearch.yml" "/tmp/dlp-os/opensearch.yml"
-        node_push "$idx" "$WORKDIR/$nname-provision.sh"   "/tmp/dlp-os/provision.sh"
-        node_run  "$idx" "bash /tmp/dlp-os/provision.sh && rm -rf /tmp/dlp-os" || error "$nname: OpenSearch provizyonu başarısız"
+        node_push "$idx" "$CERTDIR/$nname.crt"        "$RT/" || error "$nname: cert kopyalanamadı"
+        node_push "$idx" "$CERTDIR/$nname.key"        "$RT/" || error "$nname: key kopyalanamadı"
+        node_push "$idx" "$CERTDIR/opensearch-ca.crt" "$RT/" || error "$nname: CA kopyalanamadı"
+        node_push "$idx" "$WORKDIR/$nname-opensearch.yml" "$RT/opensearch.yml"
+        node_push "$idx" "$WORKDIR/$nname-provision.sh"   "$RT/provision.sh"
+        prov_rc=0
+        node_run  "$idx" "bash $RT/provision.sh" || prov_rc=$?
+        node_run  "$idx" "rm -rf $RT" || warn "$nname: geçici dizin silinemedi: $RT"
+        [ "$prov_rc" = 0 ] || error "$nname: OpenSearch provizyonu başarısız"
         ok "$nname OpenSearch kuruldu"
     done
 
@@ -397,7 +415,7 @@ PROV
 
     # Sağlık kontrolü (ilk OS düğümü üzerinden)
     first="${OS_IDX[0]}"
-    if node_run "$first" "curl -sk -u admin:'$OS_ADMIN_PASS' https://localhost:9200/_cluster/health" 2>/dev/null | grep -q '"status"'; then
+    if node_run "$first" "curl -s --cacert /etc/opensearch/opensearch-ca.crt -u admin:'$OS_ADMIN_PASS' https://localhost:9200/_cluster/health" 2>/dev/null | grep -q '"status"'; then
         ok "OpenSearch cluster yanıt veriyor"
     else
         warn "OpenSearch cluster henüz hazır değil olabilir; birkaç dakika içinde toparlanır."
@@ -440,22 +458,29 @@ OPENSEARCH_CA_CERT_OVERRIDE=/etc/dlp-server/certs/opensearch-ca.crt"
 fi
 
 # Bundle'ı gönder
-node_run  "$APP_IDX" "rm -rf /tmp/dlp-app && mkdir -p /tmp/dlp-app && chmod 777 /tmp/dlp-app"
-node_push "$APP_IDX" "$APP_BUNDLE/." "/tmp/dlp-app/"
-node_run  "$APP_IDX" "chmod +x /tmp/dlp-app/install-server.sh"
+# Uzakta 0700, bağlanan kullanıcıya ait geçici dizin; root'un çalıştırdığı install-server.sh
+# başka kullanıcıların yazabileceği bir yerden çalışmaz.
+APP_RT=$(node_run_user "$APP_IDX" "mktemp -d /tmp/dlp-app.XXXXXX") || error "app: uzak geçici dizin oluşturulamadı"
+[[ "$APP_RT" == /tmp/dlp-app.* ]] || error "app: beklenmeyen uzak dizin: $APP_RT"
+node_push "$APP_IDX" "$APP_BUNDLE/." "$APP_RT/"
+node_run  "$APP_IDX" "chmod +x $APP_RT/install-server.sh"
 
-# install-server.sh'i override'larla çalıştır
-node_run "$APP_IDX" "cd /tmp/dlp-app && $OS_OVERRIDE_ENV bash install-server.sh" \
-    || error "App düğümü kurulumu başarısız (install-server.sh)"
+# install-server.sh'i override'larla çalıştır (--fresh GEÇİRİLMEZ: mevcut veri korunur)
+app_rc=0
+node_run "$APP_IDX" "cd $APP_RT && $OS_OVERRIDE_ENV bash install-server.sh" || app_rc=$?
+if [ "$app_rc" != 0 ]; then
+    node_run "$APP_IDX" "rm -rf $APP_RT" || true
+    error "App düğümü kurulumu başarısız (install-server.sh)"
+fi
 
 # OpenSearch CA'sını app düğümüne yerleştir ve dlp-server'ı yeniden başlat
 if [ "$OS_NODE_COUNT" -gt 0 ]; then
     node_run  "$APP_IDX" "mkdir -p /etc/dlp-server/certs"
-    node_push "$APP_IDX" "$CERTDIR/opensearch-ca.crt" "/tmp/dlp-app/opensearch-ca.crt"
-    node_run  "$APP_IDX" "install -m 0644 /tmp/dlp-app/opensearch-ca.crt /etc/dlp-server/certs/opensearch-ca.crt && systemctl restart dlp-server || true"
+    node_push "$APP_IDX" "$CERTDIR/opensearch-ca.crt" "$APP_RT/opensearch-ca.crt"
+    node_run  "$APP_IDX" "install -m 0644 -o root $APP_RT/opensearch-ca.crt /etc/dlp-server/certs/opensearch-ca.crt && systemctl restart dlp-server || true"
     ok "App düğümü OpenSearch cluster'a bağlandı (CA yerleştirildi)"
 fi
-node_run "$APP_IDX" "rm -rf /tmp/dlp-app" || true
+node_run "$APP_IDX" "rm -rf $APP_RT" || true
 ok "App düğümü kuruldu: dlp-server, PostgreSQL, Redis, web panel"
 
 # ==================================================================

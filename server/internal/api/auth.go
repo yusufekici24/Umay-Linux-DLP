@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -109,71 +111,101 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var user models.AdminUser
-	localErr := h.db.Where("username = ? AND active = true", req.Username).First(&user).Error
-
-	if localErr == nil {
-
-		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
-			log.Warn().Str("username", req.Username).Str("ip", ip).Msg("başarısız yerel giriş")
-
-			if ok, ldapUser := h.tryLDAPAuth(req.Username, req.Password); ok {
-				auth.ClearLoginFailures(r.Context(), h.redis, ip)
-				h.issueToken(w, r, ldapUser, "ldap")
-				return
-			}
-			auth.RecordLoginFailure(r.Context(), h.redis, ip)
-			writeError(w, http.StatusUnauthorized, "hatalı kullanıcı adı veya şifre")
-			return
-		}
-		auth.ClearLoginFailures(r.Context(), h.redis, ip)
-		h.issueToken(w, r, &user, "local")
+	var local *models.AdminUser
+	switch err := h.db.Where("username = ?", req.Username).First(&user).Error; {
+	case err == nil:
+		local = &user
+	case err != gorm.ErrRecordNotFound:
+		writeError(w, http.StatusInternalServerError, "dahili hata")
 		return
 	}
 
-	_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$dummydummydummydummydummyd"), []byte(req.Password))
-
-	if ok, ldapUser := h.tryLDAPAuth(req.Username, req.Password); ok {
-		auth.ClearLoginFailures(r.Context(), h.redis, ip)
-		h.issueToken(w, r, ldapUser, "ldap")
+	var ldapUser *dlpldap.LDAPUser
+	ok := checkLogin(local, req.Password, func() bool {
+		ldapUser = h.ldapAuth(req.Username, req.Password)
+		return ldapUser != nil
+	})
+	if ok && (local == nil || local.AuthSource == models.AuthSourceLDAP) {
+		// LDAP doğrulandı: hesabı LDAP'ın döndürdüğü adla çöz/oluştur (yerel hesaba dokunmaz).
+		local = h.ldapAccount(ldapUser)
+		ok = local != nil
+	}
+	if !ok {
+		auth.RecordLoginFailure(r.Context(), h.redis, ip)
+		log.Warn().Str("username", req.Username).Str("ip", ip).Msg("başarısız giriş denemesi")
+		writeError(w, http.StatusUnauthorized, "hatalı kullanıcı adı veya şifre")
 		return
 	}
-
-	auth.RecordLoginFailure(r.Context(), h.redis, ip)
-	log.Warn().Str("username", req.Username).Str("ip", ip).Msg("başarısız giriş denemesi")
-	writeError(w, http.StatusUnauthorized, "hatalı kullanıcı adı veya şifre")
+	auth.ClearLoginFailures(r.Context(), h.redis, ip)
+	method := "local"
+	if local.AuthSource == models.AuthSourceLDAP {
+		method = "ldap"
+	}
+	h.issueToken(w, r, local, method)
 }
 
-func (h *AuthHandler) tryLDAPAuth(username, password string) (bool, *models.AdminUser) {
+// checkLogin parola/LDAP kararını verir. Yerel hesapta yanlış parola ASLA LDAP'a
+// düşmez; pasif hesap (yerel ya da LDAP) giriş yapamaz; LDAP yalnızca LDAP kaynaklı
+// hesap ya da hiç olmayan kullanıcı (otomatik oluşturma) için denenir.
+func checkLogin(user *models.AdminUser, password string, ldapOK func() bool) bool {
+	if user == nil {
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$dummydummydummydummydummyd"), []byte(password))
+		return ldapOK()
+	}
+	if user.AuthSource == models.AuthSourceLDAP {
+		return user.Active && ldapOK()
+	}
+	return bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) == nil && user.Active
+}
+
+// unusableHash LDAP/Kerberos hesapları için kimsenin bilmediği rastgele parolanın
+// bcrypt özeti (eskiden sabit "ldap-auth-only" parolasıyla yerel giriş mümkündü).
+func unusableHash() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	h, _ := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(b)), bcrypt.MinCost)
+	return string(h)
+}
+
+func (h *AuthHandler) ldapAuth(username, password string) *dlpldap.LDAPUser {
 	ldapCfg, err := loadLDAPConfig(h.db)
 	if err != nil {
-		return false, nil
+		return nil
 	}
-
-	client := dlpldap.New(*ldapCfg)
-	ldapUser, err := client.AuthenticateUser(username, password)
+	ldapUser, err := dlpldap.New(*ldapCfg).AuthenticateUser(username, password)
 	if err != nil {
 		log.Debug().Err(err).Str("username", username).Msg("LDAP kimlik doğrulama başarısız")
-		return false, nil
+		return nil
 	}
+	return ldapUser
+}
 
+// ldapAccount LDAP kullanıcısının yönetici hesabını döndürür; yoksa viewer olarak
+// oluşturur. Aynı adlı yerel/pasif hesap varsa nil (giriş reddedilir; rol/aktiflik değişmez).
+func (h *AuthHandler) ldapAccount(lu *dlpldap.LDAPUser) *models.AdminUser {
 	var user models.AdminUser
-	err = h.db.Where("username = ?", ldapUser.Username).First(&user).Error
+	err := h.db.Where("username = ?", lu.Username).First(&user).Error
 	if err == gorm.ErrRecordNotFound {
-		dummyHash, _ := bcrypt.GenerateFromPassword([]byte("ldap-auth-only"), bcrypt.MinCost)
 		user = models.AdminUser{
-			Username:     ldapUser.Username,
-			Email:        ldapUser.Email,
-			PasswordHash: string(dummyHash),
+			Username:     lu.Username,
+			Email:        lu.Email,
+			PasswordHash: unusableHash(),
 			Role:         "viewer",
 			Active:       true,
+			AuthSource:   models.AuthSourceLDAP,
 		}
-		h.db.Create(&user)
+		if h.db.Create(&user).Error != nil {
+			return nil
+		}
 		log.Info().Str("username", user.Username).Msg("LDAP kullanıcısı otomatik oluşturuldu")
-	} else if err == nil {
-		h.db.Model(&user).Updates(map[string]any{"email": ldapUser.Email, "active": true})
+		return &user
 	}
-
-	return true, &user
+	if err != nil || user.AuthSource != models.AuthSourceLDAP || !user.Active {
+		log.Warn().Str("username", lu.Username).Msg("LDAP girişi reddedildi: yerel/pasif hesapla çakışma")
+		return nil
+	}
+	h.db.Model(&user).Update("email", lu.Email)
+	return &user
 }
 
 func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *models.AdminUser, method string) {
@@ -205,6 +237,50 @@ func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *m
 	})
 }
 
+func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	claims, err := h.jwtMgr.VerifyRefresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
+		return
+	}
+	var user models.AdminUser
+	if err := h.db.First(&user, "id = ?", claims.ActorID).Error; err != nil || !user.Active {
+		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
+		return
+	}
+	// Rotasyon: eski refresh tek kullanımlık; ikinci kullanım reddedilir.
+	if !h.jwtMgr.Guard().Revoke(r.Context(), claims.ID, claims.ExpiresAt.Time) {
+		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
+		return
+	}
+	h.issueToken(w, r, &user, "refresh")
+}
+
+func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
+
+	g := h.jwtMgr.Guard()
+	if c := auth.GetClaims(r.Context()); c != nil && c.ExpiresAt != nil {
+		g.Revoke(r.Context(), c.ID, c.ExpiresAt.Time)
+		if req.RefreshToken != "" {
+			if rc, err := h.jwtMgr.Verify(req.RefreshToken); err == nil && rc.Typ == auth.TypRefresh && rc.ActorID == c.ActorID {
+				g.Revoke(r.Context(), rc.ID, rc.ExpiresAt.Time)
+			}
+		}
+		writeAudit(h.db, "admin", c.ActorID, "auth.logout", "session", "", extractIP(r), "çıkış")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 	if h.kerb == nil || !h.kerb.Ready() {
 		writeError(w, http.StatusServiceUnavailable, "Kerberos yapılandırılmamış")
@@ -231,12 +307,12 @@ func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 		var user models.AdminUser
 		err := h.db.Where("username = ?", username).First(&user).Error
 		if err == gorm.ErrRecordNotFound {
-			dummyHash, _ := bcrypt.GenerateFromPassword([]byte("kerberos-sso-only"), bcrypt.MinCost)
 			user = models.AdminUser{
 				Username:     username,
-				PasswordHash: string(dummyHash),
+				PasswordHash: unusableHash(),
 				Role:         "viewer",
 				Active:       true,
+				AuthSource:   models.AuthSourceKerberos,
 			}
 			if err := h.db.Create(&user).Error; err != nil {
 				writeError(w, http.StatusInternalServerError, "kullanıcı oluşturulamadı")
@@ -249,6 +325,12 @@ func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if !user.Active {
 			writeError(w, http.StatusForbidden, "hesap devre dışı")
+			return
+		}
+		// Dizin kimliği yerel (parolalı) hesabı devralamaz (K1'in Kerberos karşılığı).
+		if user.AuthSource != models.AuthSourceKerberos && user.AuthSource != models.AuthSourceLDAP {
+			log.Warn().Str("username", username).Msg("Kerberos girişi reddedildi: aynı adlı yerel hesap")
+			writeError(w, http.StatusForbidden, "bu hesap Kerberos ile giriş yapamaz")
 			return
 		}
 		h.issueToken(w, r, &user, "kerberos")

@@ -24,7 +24,7 @@ func RequireJWT(jwtMgr *JWTManager) func(http.Handler) http.Handler {
 			}
 
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-			claims, err := jwtMgr.Verify(tokenStr)
+			claims, err := jwtMgr.Authenticate(r.Context(), tokenStr)
 			if err != nil {
 				log.Warn().Err(err).Str("remote", r.RemoteAddr).Msg("geçersiz JWT")
 				http.Error(w, `{"code":401,"message":"geçersiz token"}`, http.StatusUnauthorized)
@@ -53,7 +53,7 @@ func RequireJWTQuery(jwtMgr *JWTManager) func(http.Handler) http.Handler {
 				http.Error(w, `{"code":401,"message":"token gerekli"}`, http.StatusUnauthorized)
 				return
 			}
-			claims, err := jwtMgr.Verify(tokenStr)
+			claims, err := jwtMgr.Authenticate(r.Context(), tokenStr)
 			if err != nil {
 				http.Error(w, `{"code":401,"message":"geçersiz token"}`, http.StatusUnauthorized)
 				return

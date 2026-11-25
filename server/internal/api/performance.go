@@ -102,24 +102,24 @@ type driftStats struct {
 }
 
 type openSearchSection struct {
-	Enabled     bool             `json:"enabled"`
-	Reachable   bool             `json:"reachable"`
-	Error       string           `json:"error,omitempty"`
-	SampledAt   *time.Time       `json:"sampled_at,omitempty"`
-	IndexName   string           `json:"index_name"`
+	Enabled     bool                 `json:"enabled"`
+	Reachable   bool                 `json:"reachable"`
+	Error       string               `json:"error,omitempty"`
+	SampledAt   *time.Time           `json:"sampled_at,omitempty"`
+	IndexName   string               `json:"index_name"`
 	Cluster     search.ClusterHealth `json:"cluster"`
 	Index       search.IndexInfo     `json:"index"`
 	Shard       search.ShardCapacity `json:"shard"`
 	Nodes       []search.NodeStat    `json:"nodes"`
-	IndexPerSec float64          `json:"index_per_sec"`
-	IndexLatMs  float64          `json:"index_latency_ms"`
-	QueryPerSec float64          `json:"query_per_sec"`
-	QueryLatMs  float64          `json:"query_latency_ms"`
-	PeakIndex1h float64          `json:"index_peak_1h"`
-	LoadLevel   string           `json:"load_level"` // bosta | dusuk | orta | yuksek | kritik
-	DaysToFull  float64          `json:"days_to_shard_full"`
-	Drift       driftStats       `json:"drift"`
-	Limits      shardLimits      `json:"limits"`
+	IndexPerSec float64              `json:"index_per_sec"`
+	IndexLatMs  float64              `json:"index_latency_ms"`
+	QueryPerSec float64              `json:"query_per_sec"`
+	QueryLatMs  float64              `json:"query_latency_ms"`
+	PeakIndex1h float64              `json:"index_peak_1h"`
+	LoadLevel   string               `json:"load_level"` // bosta | dusuk | orta | yuksek | kritik
+	DaysToFull  float64              `json:"days_to_shard_full"`
+	Drift       driftStats           `json:"drift"`
+	Limits      shardLimits          `json:"limits"`
 }
 
 type shardLimits struct {

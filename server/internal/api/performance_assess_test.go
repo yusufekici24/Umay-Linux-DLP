@@ -344,9 +344,9 @@ func TestAssess_DiskFloodEsigi(t *testing.T) {
 
 func TestAssess_KritikBulgularUsteSiralanir(t *testing.T) {
 	rep := saglikliRapor()
-	rep.Redis.EvictedKeys = 5          // critical
-	rep.Postgres.CacheHitPct = 80      // warn
-	rep.Pipeline.QueueDepth = 2        // ok
+	rep.Redis.EvictedKeys = 5     // critical
+	rep.Postgres.CacheHitPct = 80 // warn
+	rep.Pipeline.QueueDepth = 2   // ok
 	h := &PerformanceHandler{}
 	as := h.assess(rep)
 	if len(as) < 2 {

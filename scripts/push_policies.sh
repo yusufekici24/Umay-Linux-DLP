@@ -35,11 +35,22 @@ fi
 
 echo ""
 
-CURL="curl -sk"   # -s sessiz, -k self-signed cert kabul et
+# TLS doğrulaması açık: sunucu CA'sı DLP_CA_CERT (varsayılan /etc/dlp-server/certs/ca.crt) ile verilir.
+# Doğrulamasız bağlantı yalnızca DLP_INSECURE=1 ile açıkça istenirse (admin parolası gider!).
+DLP_CA_CERT="${DLP_CA_CERT:-/etc/dlp-server/certs/ca.crt}"
+CURL=(curl -s)
+if [ "${DLP_INSECURE:-0}" = "1" ]; then
+  echo -e "  \033[1;33mUYARI: DLP_INSECURE=1 — sunucu sertifikası DOĞRULANMIYOR\033[0m"
+  CURL+=(-k)
+elif [ -f "$DLP_CA_CERT" ]; then
+  CURL+=(--cacert "$DLP_CA_CERT")
+else
+  err "CA sertifikası bulunamadı ($DLP_CA_CERT). DLP_CA_CERT=/yol/ca.crt verin (sunucudan: /etc/dlp-server/certs/ca.crt)."
+fi
 
 log "Giriş yapılıyor: ${ADMIN_USER}@${HOST}:${PORT}"
 
-LOGIN_RESP=$($CURL -X POST "${BASE}/api/v1/auth/login" \
+LOGIN_RESP=$("${CURL[@]}" -X POST "${BASE}/api/v1/auth/login" \
   -H "Content-Type: application/json" \
   -d "{\"username\":\"${ADMIN_USER}\",\"password\":\"${ADMIN_PASS}\"}")
 
@@ -50,7 +61,7 @@ info "Token alındı."
 AUTH="-H \"Authorization: Bearer ${TOKEN}\""
 api() {
   local method="$1"; local path="$2"; local data="$3"
-  $CURL -X "$method" "${BASE}${path}" \
+  "${CURL[@]}" -X "$method" "${BASE}${path}" \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer ${TOKEN}" \
     ${data:+-d "$data"}
@@ -276,5 +287,5 @@ info "Dışlama sayısı: ${EXCL_COUNT}"
 info "Panel        : https://${HOST}:${PORT} → Politikalar"
 echo ""
 info "Ajanlara push için agent'lar aktifse WebSocket üzerinden otomatik bildirilir."
-info "Manuel test: curl -sk https://${HOST}:${PORT}/health"
+info "Manuel test: curl -s --cacert ca.crt https://${HOST}:${PORT}/health"
 echo ""

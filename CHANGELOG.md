@@ -15,7 +15,71 @@ binary'ye gömülür ve `.deb` paket sürümüne yansır.
 
 ## [Yayınlanmamış]
 
+---
+
+## [1.1.2] — 2026-11-24
+
+Faz 0 güvenlik sürümü: 2026-11-24 denetimindeki (`docs/GUVENLIK-DENETIMI-2026-11-24.md`)
+acil bulguların kapatılması.
+
+### Güvenlik
+
+- **K1 — LDAP/Kerberos ile yerel hesap devralma kapatıldı.** Hesaplara kimlik
+  kaynağı (`auth_source`: local/ldap/kerberos) eklendi. Yerel hesapta yanlış
+  parola artık LDAP'a düşmüyor; LDAP/Kerberos aynı adlı yerel hesaba (ör.
+  `admin`) token vermiyor; pasif hesap LDAP girişiyle yeniden aktifleşmiyor.
+  Eski sürümlerin LDAP/Kerberos hesaplarına verdiği sabit parolalar açılışta
+  tespit edilip kullanılamaz hale getiriliyor.
+- **K2 — Rol yetkileri sunucuda uygulanıyor.** JWT isteyen her rota için açık
+  izin kuralı (`server/internal/auth/rbac.go`); kuralı olmayan rota reddedilir
+  (fail-closed). viewer ve özel roller salt-okunur; alarm triyajı/kapatma/
+  e-posta admin+analyst. Rota–kural eşleşmesi testle korunur.
+- **K3 — Oturum güvenliği.** Token'lara tür (`typ`) ve `jti` eklendi; korumalı
+  uçlar yalnızca erişim token'ı kabul eder. `POST /api/v1/auth/refresh`
+  (tek kullanımlık rotasyon) ve `POST /api/v1/auth/logout` (iptal listesi:
+  Redis + bellek) eklendi. Her istekte kullanıcının var/aktif olduğu kontrol
+  edilir ve rol DB'den alınır (≤30 sn önbellek; kullanıcı güncellemede temizlenir).
+  Panel 401'de bir kez yeniler, çıkışta logout ucunu çağırır.
+- **K4/K5 — Bağımlılıklar.** Go 1.26.11 araç zinciri (`toolchain` satırı);
+  gorilla/websocket (GO-2026-6278), pgx 5.13, go-ldap 3.4.15, go-ntlmssp 0.1.1,
+  x/net 0.63, x/text 0.44, x/crypto 0.59. Web: axios 1.21, react-router 7.18,
+  vite 8.3, zod 4.6. `govulncheck` ve `npm audit`: 0 açık.
+- **K6 — `install-server.sh` artık veriyi silmiyor.** Mevcut veritabanı, CA,
+  JWT anahtarları ve `config.env` korunur. Silme yalnızca `--fresh` + onay
+  (etkileşimsiz: `--fresh --yes-i-know`).
+- **K7 — Kurulum betikleri.** OpenSearch deposunda `trusted=yes` kaldırıldı
+  (imza doğrulanır); SSH'ta `StrictHostKeyChecking=accept-new` + kalıcı
+  known_hosts; parolalar argv yerine `SSHPASS`/stdin ile; `cluster-install.sh`
+  777 `/tmp` dizinleri yerine 0700 `mktemp -d`; `curl -k` kullanımları CA ile
+  doğrulanıyor.
+- **O1** — HTTP sunucularına `ReadHeaderTimeout`, `IdleTimeout`, `MaxHeaderBytes`.
+- **O2** — İlk admin parolası loga yazılmıyor; `/var/lib/dlp-server/initial-admin-password`
+  (0600, `ADMIN_PASSWORD_FILE` ile değiştirilebilir).
+- **O3 (kısmi)** — `setup.conf` paket içinde 0600.
+- **O21** — Sır şifreleme başlatılamazsa sunucu duruyor (fail-closed).
+
+### Düzeltildi
+
+- **K9 — Ajan sunucuya ulaşamasa da başlıyor.** Diskteki son politika (yoksa
+  varsayılanlar) ile izleme başlar, kayıt arka planda backoff ile yeniden
+  denenir; olaylar disk tamponunda bekler.
+- **O5** — `reload_config` (SIGHUP) ajanı sonlandırmıyor; config yeniden
+  yüklenir, politika tazelenir.
+- **O6** — Karantina saklama süresi dosyanın eski tarihinden değil karantinaya
+  alınma anından sayılıyor (delil erken silinmiyor); toplam boyut için uyarı
+  eşiği `monitor.quarantine_warn_mb` (varsayılan 2048).
+- **O8** — OCR metninde kurallar ilk 500 karakter yerine metnin tamamına
+  (1 MiB'a kadar) uygulanıyor.
+- **O15** — Kurulum Redis'te `appendonly yes`, `appendfsync everysec`,
+  `maxmemory-policy noeviction` ayarlıyor.
+- `.deb` sunucu paketi `/var/lib/dlp-server` ve `/var/log/dlp-server`
+  dizinlerini oluşturuyor.
+
 ### Eklendi
+
+- **CI** (`.github/workflows/ci.yml`): her PR'da go vet, gofmt, `test -race`,
+  govulncheck (ajan + sunucu) ve web için `npm audit`, lint, build. Action'lar
+  commit SHA'sına sabit.
 
 - `scripts/opensearch-reconcile.sh` — arama indeksindeki **fazla** belgeleri
   temizler. Sunucuda çalıştırılır; indeksteki her belgenin PostgreSQL'de
@@ -26,6 +90,19 @@ binary'ye gömülür ve `.deb` paket sürümüne yansır.
   Bu script farkı kimlik bazında kapatır.
   Varsayılan davranış yalnızca tarama + onay; PostgreSQL'e erişilemezse veya
   `events` tablosu boşsa hiçbir şey silinmez (fail-closed).
+
+### Değişti
+
+- Web lint hataları (28) temizlendi; davranış değişmedi.
+- Kod tabanı `gofmt` ile biçimlendirildi.
+
+### Yükseltme notları
+
+- viewer rolü artık alarm triyajı/kapatma/yorum/e-posta yapamaz ve audit,
+  olay CSV'si gibi yalnızca rolün ekranlarına bağlı verileri okuyabilir.
+- Mevcut oturumlar yükseltmeden sonra geçersiz olur (token türü yok); kullanıcılar
+  yeniden giriş yapar.
+- İlk admin parolası artık journal'da değil, yukarıdaki dosyada.
 
 ---
 

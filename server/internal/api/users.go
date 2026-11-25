@@ -10,7 +10,14 @@ import (
 )
 
 type UserHandler struct {
-	db *gorm.DB
+	db    *gorm.DB
+	guard *auth.Guard
+}
+
+// WithGuard rol/aktiflik değişiminde kullanıcı önbelleğini temizlemek için bağlar.
+func (h *UserHandler) WithGuard(g *auth.Guard) *UserHandler {
+	h.guard = g
+	return h
 }
 
 func NewUserHandler(db *gorm.DB) *UserHandler {
@@ -172,6 +179,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.db.Model(&user).Updates(updates)
+	h.guard.Invalidate(user.ID)
 
 	writeAudit(h.db, "admin", callerClaims.ActorID, "user.update", "user", user.ID,
 		extractIP(r), "kullanıcı güncellendi: "+user.Username)
@@ -204,6 +212,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.db.Delete(&user)
+	h.guard.Invalidate(user.ID)
 
 	writeAudit(h.db, "admin", caller.ActorID, "user.delete", "user", userID,
 		extractIP(r), "kullanıcı silindi: "+user.Username)

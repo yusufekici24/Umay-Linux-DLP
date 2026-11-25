@@ -194,4 +194,3 @@ func (db *FingerprintDB) saveToDisk() {
 	}
 	_ = os.WriteFile(db.dbPath, data, 0600)
 }
-

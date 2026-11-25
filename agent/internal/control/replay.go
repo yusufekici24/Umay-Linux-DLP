@@ -21,8 +21,8 @@ import (
 type replayGuard struct {
 	mu sync.Mutex
 
-	seen   map[string]time.Time // command_id -> ilk işlenme zamanı
-	maxAge time.Duration         // IssuedAt için geriye dönük kabul penceresi
+	seen    map[string]time.Time // command_id -> ilk işlenme zamanı
+	maxAge  time.Duration        // IssuedAt için geriye dönük kabul penceresi
 	maxSkew time.Duration        // ileriye dönük saat kayması toleransı
 	retain  time.Duration        // dedup kayıtları ne kadar tutulur
 

@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { useQuery, keepPreviousData, useQueryClient } from '@tanstack/react-query'
 import {
   Search, Download, Filter, RefreshCw, ChevronDown, ChevronRight,
@@ -196,7 +196,7 @@ export default function Events() {
   const qc = useQueryClient()
 
   const offsetRef = useRef(0)
-  offsetRef.current = offset
+  useEffect(() => { offsetRef.current = offset })
 
   // Canlı akış: yeni olay geldikçe ilk sayfadaysak listeyi tazele, aksi halde
   // yalnızca sayacı artır (kullanıcı gezinirken sayfa altından kaymasın).

@@ -10,11 +10,11 @@ func TestClampInt(t *testing.T) {
 	cases := []struct {
 		v, min, max, def, want int
 	}{
-		{0, 1, 100, 10, 10},     // v<=0 → def
-		{-5, 1, 100, 10, 10},    // negatif → def
-		{50, 1, 100, 10, 50},    // aralıkta → v
-		{200, 1, 100, 10, 100},  // üst sınır
-		{1, 10, 100, 50, 10},    // alt sınır (v>0 ama min altında)
+		{0, 1, 100, 10, 10},    // v<=0 → def
+		{-5, 1, 100, 10, 10},   // negatif → def
+		{50, 1, 100, 10, 50},   // aralıkta → v
+		{200, 1, 100, 10, 100}, // üst sınır
+		{1, 10, 100, 50, 10},   // alt sınır (v>0 ama min altında)
 	}
 	for _, c := range cases {
 		if got := clampInt(c.v, c.min, c.max, c.def); got != c.want {

@@ -92,9 +92,27 @@ Betik sırasıyla:
 
 1. `dlp-server` sistem kullanıcısını ve dizinleri oluşturur
    (`/etc/dlp-server`, `/var/lib/dlp-server`, `/var/log/dlp-server`),
-2. PostgreSQL ve Redis'i kurar, rastgele parolalarla veritabanını hazırlar,
-3. CA ve sunucu sertifikalarını üretir,
+2. PostgreSQL ve Redis'i kurar; veritabanı/kullanıcı yoksa rastgele parolayla oluşturur,
+   varsa **dokunmaz** (parola `config.env` ile eşitlenir). Redis'e `appendonly yes`,
+   `appendfsync everysec` ve `maxmemory-policy noeviction` yazılır (idempotent),
+3. CA, sunucu sertifikası ve JWT anahtarlarını yoksa üretir (mevcutlar korunur; sunucu
+   sertifikası 30 günden az kaldıysa yenilenir),
 4. systemd servisini kurup başlatır.
+
+**Yeniden çalıştırma / güncelleme veriyi korur.** Mevcut `config.env` değiştirilmez,
+veritabanı silinmez. Sıfırdan kurulum için (yıkıcı!):
+
+```bash
+sudo bash scripts/install-server.sh --fresh                 # terminalde "linuxdlp" yazarak onay
+sudo bash scripts/install-server.sh --fresh --yes-i-know    # etkileşimsiz ortam (CI/uzak)
+```
+
+`--fresh` `linuxdlp` veritabanını ve `dlp` kullanıcısını siler, CA/sertifika/JWT
+anahtarlarını ve `config.env`'i yeniden üretir (kayıtlı ajanların yeniden enroll olması
+gerekir). `deploy-server.sh` ve `cluster-install.sh` bu bayrağı hiçbir zaman geçirmez.
+Uzak dağıtımda (`deploy-server.sh`, `cluster-install.sh`) SSH host anahtarı ilk bağlantıda
+`~/.ssh/known_hosts` içine kaydedilir (değişirse bağlantı reddedilir); parola yerine SSH
+anahtarı (`ssh-copy-id`) önerilir.
 
 Yapılandırma dosyası: `/etc/dlp-server/config.env`
 (veritabanı/Redis bağlantısı, portlar, isteğe bağlı `LICENSE_FILE`,
@@ -115,14 +133,16 @@ sudo systemctl restart dlp-server    # yeniden başlat
 ### 4.1 İlk yönetici hesabı
 
 Sunucu ilk açılışında `admin` kullanıcısı **rastgele üretilmiş 20
-karakterlik parola** ile oluşturulur ve parola **yalnızca bir kez** sunucu
-loguna yazılır:
+karakterlik parola** ile oluşturulur. Parola loga yazılmaz; yalnızca 0600
+izinli bir dosyaya (`kullanıcı:parola`) yazılır
+(`/var/lib/dlp-server/initial-admin-password`, `ADMIN_PASSWORD_FILE` env ile
+değiştirilebilir):
 
 ```bash
-sudo journalctl -u dlp-server | grep -A8 "İLK KURULUM"
+sudo cat /var/lib/dlp-server/initial-admin-password
 ```
 
-Bu parolayı güvenli bir yere kaydedin. Panele giriş:
+Parolayı güvenli bir yere kaydedin ve girişten sonra dosyayı silin. Panele giriş:
 `https://<sunucu-ip>:9443`
 
 > İlk girişten sonra **Kullanıcılar** ekranından parolanızı değiştirmeniz ve
@@ -167,7 +187,8 @@ sertifikasını alır ve **Ajanlar** ekranında görünür.
 ### 5.2 Elle kurulum
 
 1. Panelden bir **enrollment token** üretin.
-2. `deployments/setup.conf.example` dosyasını doldurun:
+2. `deployments/setup.conf.example` dosyasını `install -m 0600` ile kopyalayıp doldurun
+   (enrollment token içerir; dosya `0600 root` kalmalıdır):
 
 ```ini
 SERVER_IP=<sunucu-ip>

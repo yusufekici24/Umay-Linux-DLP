@@ -126,11 +126,11 @@ func actionOfficial(action apitypes.Action) string {
 // matchTypeNamesTR hassas veri türü tanımlayıcılarının resmi Türkçe karşılıkları
 // (bkz. sensitive.go patterns). Bilinmeyen tür olduğu gibi gösterilir.
 var matchTypeNamesTR = map[string]string{
-	"tckn":         "T.C. Kimlik Numarası",
-	"vkn":          "Vergi Kimlik Numarası",
-	"credit_card":  "Kredi Kartı Numarası",
-	"iban_tr":      "IBAN",
-	"iban":         "IBAN",
+	"tckn":                 "T.C. Kimlik Numarası",
+	"vkn":                  "Vergi Kimlik Numarası",
+	"credit_card":          "Kredi Kartı Numarası",
+	"iban_tr":              "IBAN",
+	"iban":                 "IBAN",
 	"email":                "E-posta Adresi",
 	"passport_tr":          "Pasaport Numarası",
 	"ipv4_private":         "Özel Ağ IP Adresi",

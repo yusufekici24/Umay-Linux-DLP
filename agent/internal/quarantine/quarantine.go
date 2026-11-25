@@ -73,6 +73,9 @@ func Quarantine(srcPath string, meta Record) (string, error) {
 	if err := moveFile(srcPath, dest); err != nil {
 		return "", err
 	}
+	// Orijinal ModTime korunmuş olabilir; GC saklama süresi karantina anından sayılsın.
+	now := time.Now()
+	_ = os.Chtimes(dest, now, now)
 	_ = os.Chmod(dest, 0o000) // içeriği erişime kapat (kanıt olarak durur)
 
 	meta.QuarantinedAt = time.Now().UTC()
@@ -142,23 +145,24 @@ func List() ([]Record, error) {
 // StartGC karantina otomatik temizleme görevini başlatır: retention süresinden
 // eski dosyalar ve manifest kayıtları silinir. Başlangıçta bir kez, sonra
 // günde bir çalışır.
-func StartGC(retentionDays int) {
+// warnBytes>0 ise toplam boyut bu eşiği aşınca uyarı loglanır (silme yapılmaz).
+func StartGC(retentionDays int, warnBytes int64) {
 	if retentionDays <= 0 {
 		retentionDays = 60
 	}
 	retention := time.Duration(retentionDays) * 24 * time.Hour
 	go func() {
-		runGC(retention)
+		runGC(retention, warnBytes)
 		t := time.NewTicker(24 * time.Hour)
 		defer t.Stop()
 		for range t.C {
-			runGC(retention)
+			runGC(retention, warnBytes)
 		}
 	}()
 	log.Info().Int("retention_days", retentionDays).Msg("karantina otomatik temizleme görevi başlatıldı")
 }
 
-func runGC(retention time.Duration) {
+func runGC(retention time.Duration, warnBytes int64) {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -168,6 +172,12 @@ func runGC(retention time.Duration) {
 	}
 	cutoff := time.Now().Add(-retention)
 	removed := 0
+	var total int64
+	recs, _ := readManifest()
+	quarantinedAt := make(map[string]time.Time, len(recs))
+	for _, r := range recs {
+		quarantinedAt[r.Stored] = r.QuarantinedAt
+	}
 	for _, e := range entries {
 		if e.IsDir() || e.Name() == manifestName {
 			continue
@@ -177,11 +187,23 @@ func runGC(retention time.Duration) {
 			continue
 		}
 		// Dosyalar 0000 izinli olsa da silme izni üst dizinden gelir (0700).
-		if info.ModTime().Before(cutoff) {
+		// Saklama süresi karantina anından sayılır; eski kayıtlarda manifest yoksa
+		// ModTime'a düşülür. İkisinden geç olanı alınır: delil asla erken silinmez.
+		ref := info.ModTime()
+		if t, ok := quarantinedAt[e.Name()]; ok && t.After(ref) {
+			ref = t
+		}
+		if ref.Before(cutoff) {
 			if os.Remove(filepath.Join(Dir, e.Name())) == nil {
 				removed++
+				continue
 			}
 		}
+		total += info.Size()
+	}
+	if warnBytes > 0 && total > warnBytes {
+		log.Warn().Int64("toplam_bayt", total).Int64("esik_bayt", warnBytes).
+			Msg("karantina toplam boyutu uyarı eşiğini aştı (dosyalar silinmedi; disk alanını kontrol edin)")
 	}
 	pruneManifest(cutoff)
 	if removed > 0 {
