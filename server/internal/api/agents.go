@@ -41,6 +41,44 @@ type registerResponse struct {
 	AgentID string `json:"agent_id"`
 }
 
+// Ajan durumları (Register/Approve akışı). "enrolled": sertifika imzalandı ama
+// ajan henüz kayıt olmadı; "pending_approval": aynı hardware_id başka bir
+// sertifikayla geldi, admin onayı bekliyor. İkisi de mTLS ajan uçlarına
+// (olay/politika/heartbeat) giremez.
+const (
+	AgentStatusEnrolled = "enrolled"
+	AgentStatusPending  = "pending_approval"
+)
+
+type regDecision int
+
+const (
+	regAllow regDecision = iota
+	regPending
+	regReject
+)
+
+// decideRegistration kayıt isteğinin sonucunu saf olarak belirler.
+// certAgent: istemci sertifikasının seri numarasıyla eşleşen satır (yoksa nil).
+// others: aynı hardware_id'li, BAŞKA sertifikalı onaylanmış satırlar.
+func decideRegistration(certAgent *models.Agent, others []models.Agent) regDecision {
+	if certAgent != nil && certAgent.Status == "revoked" {
+		return regReject
+	}
+	for _, o := range others {
+		if o.Status == "revoked" {
+			return regReject // iptal edilmiş makine yeniden kayıtla dirilemez
+		}
+	}
+	if certAgent != nil && certAgent.Status == AgentStatusPending {
+		return regPending // onay gelene kadar bekler
+	}
+	if len(others) > 0 {
+		return regPending // mevcut ajanın hardware_id'si başka sertifikayla: devralma yok
+	}
+	return regAllow
+}
+
 func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -57,38 +95,57 @@ func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 	remoteIP := extractIP(r)
 	now := time.Now().UTC()
 
-	updates := map[string]any{
-		"hostname":      req.Hostname,
-		"ip_address":    remoteIP,
-		"os_version":    req.OSVersion,
-		"agent_version": req.AgentVersion,
-		"cert_serial":   certSerial,
-		"hardware_id":   req.HardwareID,
-		"status":        "active",
-		"last_seen":     now,
+	var certAgent *models.Agent
+	var found models.Agent
+	switch err := h.db.Where("cert_serial = ?", certSerial).First(&found).Error; {
+	case err == nil:
+		certAgent = &found
+	case err != gorm.ErrRecordNotFound:
+		writeError(w, http.StatusInternalServerError, "dahili hata")
+		return
 	}
 
+	var others []models.Agent
 	if req.HardwareID != "" {
-		var existing models.Agent
-		if err := h.db.Where("hardware_id = ?", req.HardwareID).First(&existing).Error; err == nil {
-			h.db.Model(&existing).Updates(updates)
-			log.Info().Str("agent_id", existing.ID).Str("hostname", req.Hostname).Msg("agent yeniden kayıt (hardware_id)")
-			writeJSON(w, http.StatusOK, registerResponse{AgentID: existing.ID})
+		q := h.db.Where("hardware_id = ? AND status NOT IN ?", req.HardwareID,
+			[]string{AgentStatusPending, AgentStatusEnrolled})
+		if certAgent != nil {
+			q = q.Where("id <> ?", certAgent.ID)
+		}
+		if err := q.Find(&others).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "dahili hata")
 			return
 		}
 	}
 
-	var agent models.Agent
-	result := h.db.Where("cert_serial = ?", certSerial).First(&agent)
-	if result.Error == gorm.ErrRecordNotFound {
-		agent = models.Agent{
+	decision := decideRegistration(certAgent, others)
+	wasPending := certAgent != nil && certAgent.Status == AgentStatusPending
+	if decision == regReject {
+		if certAgent != nil && certAgent.Status == AgentStatusEnrolled {
+			h.db.Model(certAgent).Update("status", "revoked") // lisans yuvasını geri ver
+		}
+		writeAudit(h.db, "agent", req.Hostname, "agent.register.denied", "agent", req.HardwareID,
+			remoteIP, "iptal edilmiş ajan/makine yeniden kayıt denedi: serial="+certSerial)
+		writeError(w, http.StatusForbidden, "bu makine iptal edilmiş; kayıt reddedildi")
+		return
+	}
+
+	status := "active"
+	if decision == regPending {
+		status = AgentStatusPending
+	} else if certAgent != nil && certAgent.Status == "blocked" {
+		status = "blocked"
+	}
+
+	if certAgent == nil {
+		agent := models.Agent{
 			Hostname:     req.Hostname,
 			IPAddress:    remoteIP,
 			CertSerial:   certSerial,
 			HardwareID:   req.HardwareID,
 			OSVersion:    req.OSVersion,
 			AgentVersion: req.AgentVersion,
-			Status:       "active",
+			Status:       status,
 			LastSeen:     now,
 		}
 		if err := h.db.Create(&agent).Error; err != nil {
@@ -96,15 +153,82 @@ func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "dahili hata")
 			return
 		}
+		certAgent = &agent
 		log.Info().Str("agent_id", agent.ID).Str("hostname", agent.Hostname).Msg("yeni agent kaydedildi")
-	} else if result.Error != nil {
-		writeError(w, http.StatusInternalServerError, "dahili hata")
-		return
 	} else {
-		h.db.Model(&agent).Updates(updates)
+		h.db.Model(certAgent).Updates(map[string]any{
+			"hostname":      req.Hostname,
+			"ip_address":    remoteIP,
+			"os_version":    req.OSVersion,
+			"agent_version": req.AgentVersion,
+			"hardware_id":   req.HardwareID,
+			"status":        status,
+			"last_seen":     now,
+		})
 	}
 
-	writeJSON(w, http.StatusOK, registerResponse{AgentID: agent.ID})
+	if decision == regPending {
+		if !wasPending {
+			writeAudit(h.db, "agent", req.Hostname, "agent.register.pending", "agent", certAgent.ID,
+				remoteIP, "hardware_id mevcut bir ajanla çakışıyor; admin onayı bekleniyor")
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{
+			"agent_id": certAgent.ID, "status": AgentStatusPending,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, registerResponse{AgentID: certAgent.ID})
+}
+
+// Approve onay bekleyen ajanı etkinleştirir. Aynı hardware_id'li eski kayıt
+// varsa geçmişi (kimlik, olaylar) korumak için yeni sertifika eski kayda
+// taşınır ve bekleyen satır silinir; eski sertifika artık hiçbir ajana eşleşmez.
+// POST /api/v1/agents/{id}/approve
+func (h *AgentHandler) Approve(w http.ResponseWriter, r *http.Request) {
+	caller := auth.GetClaims(r.Context())
+	id := r.PathValue("id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "geçersiz id")
+		return
+	}
+
+	var resultID string
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		var pending models.Agent
+		if err := tx.Where("id = ? AND status = ?", id, AgentStatusPending).First(&pending).Error; err != nil {
+			return err
+		}
+		resultID = pending.ID
+		var old models.Agent
+		err := tx.Where("hardware_id = ? AND id <> ? AND status NOT IN ?", pending.HardwareID, pending.ID,
+			[]string{AgentStatusPending, AgentStatusEnrolled, "revoked"}).First(&old).Error
+		if pending.HardwareID == "" || err == gorm.ErrRecordNotFound {
+			return tx.Model(&pending).Update("status", "active").Error
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.Delete(&pending).Error; err != nil { // cert_serial benzersiz: önce sil
+			return err
+		}
+		resultID = old.ID
+		return tx.Model(&old).Updates(map[string]any{
+			"cert_serial": pending.CertSerial, "status": "active", "hostname": pending.Hostname,
+			"ip_address": pending.IPAddress, "os_version": pending.OSVersion,
+			"agent_version": pending.AgentVersion, "last_seen": time.Now().UTC(),
+		}).Error
+	})
+	if err == gorm.ErrRecordNotFound {
+		writeError(w, http.StatusNotFound, "onay bekleyen ajan bulunamadı")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "dahili hata")
+		return
+	}
+	writeAudit(h.db, "admin", caller.ActorID, "agent.approve", "agent", resultID,
+		extractIP(r), "bekleyen ajan kaydı onaylandı")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "approved", "agent_id": resultID})
 }
 
 type heartbeatRequest struct {
@@ -275,7 +399,7 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	for i := range agents {
-		if agents[i].Status == "blocked" {
+		if agentStatusFixed(agents[i].Status) {
 			continue
 		}
 		if now.Sub(agents[i].LastSeen) <= agentOnlineThreshold {
@@ -299,7 +423,7 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent bulunamadı")
 		return
 	}
-	if agent.Status != "blocked" {
+	if !agentStatusFixed(agent.Status) {
 		if time.Since(agent.LastSeen) <= agentOnlineThreshold {
 			agent.Status = "active"
 		} else {
@@ -368,4 +492,15 @@ func extractIP(r *http.Request) string {
 		}
 	}
 	return ip
+}
+
+// agentStatusFixed: son görülmeye göre active/inactive türetilmeyen durumlar.
+func agentStatusFixed(st string) bool {
+	return st == "blocked" || st == "revoked" || st == AgentStatusPending || st == AgentStatusEnrolled
+}
+
+// AgentMayCall: durumu bu olan ajanın mTLS ajan uçlarını (olay, politika,
+// heartbeat) kullanmasına izin verilir mi?
+func AgentMayCall(status string) bool {
+	return status != "revoked" && status != AgentStatusPending && status != AgentStatusEnrolled
 }

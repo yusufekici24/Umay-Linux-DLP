@@ -24,7 +24,7 @@ SERVER_LDFLAGS := -s -w \
   -X github.com/linuxdlp/server/internal/version.BuildCommit=$(BUILD_COMMIT) \
   -X github.com/linuxdlp/server/internal/version.BuildDate=$(BUILD_DATE)
 
-.PHONY: all build-agent build-server deps-agent deps-server deb-agent deb-server certs clean agent-keygen agent-sign version bump-agent bump-server bump
+.PHONY: release-artifacts allbuild-agent build-server deps-agent deps-server deb-agent deb-server certs clean agent-keygen agent-sign version bump-agent bump-server bump
 
 all: deps-agent deps-server build-agent build-server
 
@@ -61,6 +61,12 @@ bump-server:
 	$(call bump_patch,server/VERSION)
 
 bump: bump-agent bump-server
+
+# DEB dizinleri 0755, grup/diğer yazma yok (umask 002 ortamlarında 775 sızmasın).
+define fix_deb_perms
+	find $(1) -type d -exec chmod 755 {} +
+	chmod -R go-w $(1)
+endef
 
 deps-agent:
 	cd agent && $(GO) mod tidy
@@ -113,6 +119,7 @@ build-server:
 		$(GO) build -ldflags="$(SERVER_LDFLAGS)" -o ../dlp-server ./cmd/server
 
 deb-agent: build-agent
+	mkdir -p packaging/agent/usr/bin
 	cp dlp-agent packaging/agent/usr/bin/dlp-agent
 	chmod 755 packaging/agent/usr/bin/dlp-agent
 	mkdir -p packaging/agent/etc/dlp-agent/certs
@@ -134,6 +141,7 @@ deb-agent: build-agent
 	cp packaging/agent/lib/systemd/system/dlp-agent.service \
 	   packaging/agent/lib/systemd/system/dlp-agent.service 2>/dev/null || true
 	chmod 755 packaging/agent/DEBIAN/preinst packaging/agent/DEBIAN/postinst packaging/agent/DEBIAN/prerm
+	$(call fix_deb_perms,packaging/agent)
 	sed -i "s/^Version:.*/Version: $(AGENT_DEB_VERSION)/" packaging/agent/DEBIAN/control
 	mkdir -p deb
 	dpkg-deb --build --root-owner-group packaging/agent deb/dlp-agent_$(AGENT_DEB_VERSION)_amd64.deb
@@ -150,6 +158,7 @@ deb-agent: build-agent
 deb-server: build-server
 	# Derlenen binary'yi pakete kopyala — aksi halde .deb boş çıkar (service
 	# /usr/bin/dlp-server bekler).
+	mkdir -p packaging/server/usr/bin
 	cp dlp-server packaging/server/usr/bin/dlp-server
 	chmod 755 packaging/server/usr/bin/dlp-server
 	# Web panelini pakete dahil et (service WorkingDirectory=/usr/share/dlp-server,
@@ -162,13 +171,34 @@ deb-server: build-server
 	else \
 		echo "UYARI: server/web/dist yok — 'cd web && npm run build' çalıştırın (panel pakete girmeyecek)."; \
 	fi
-	chmod 755 packaging/server/DEBIAN/postinst
+	chmod 755 packaging/server/DEBIAN/postinst packaging/server/DEBIAN/prerm packaging/server/DEBIAN/postrm
+	$(call fix_deb_perms,packaging/server)
 	sed -i "s/^Version:.*/Version: $(SERVER_VERSION)/" packaging/server/DEBIAN/control
 	mkdir -p deb
 	dpkg-deb --build --root-owner-group packaging/server deb/dlp-server_$(SERVER_VERSION)_amd64.deb
 	@echo "Server paketi hazır: deb/dlp-server_$(SERVER_VERSION)_amd64.deb"
 
 deb: deb-agent deb-server
+
+# release-artifacts: deb/*.deb için SHA256SUMS + Ed25519 imzası (SHA256SUMS.sig)
+# ve CycloneDX SBOM (deb/sbom.cdx.json) üretir. Önce `make deb` çalışmış olmalı.
+# İmza anahtarı REPO DIŞINDA durur: RELEASE_SIGN_KEY (Ed25519 PKCS8 PEM).
+# Üretmek için: openssl genpkey -algorithm ED25519 -out <anahtar-yolu>
+# Doğrulama: README.md "Release doğrulama".
+RELEASE_SIGN_KEY ?= $(HOME)/.dlp-release/artifact_sign_key.pem
+
+release-artifacts: build-server
+	@test -f "$(RELEASE_SIGN_KEY)" || (echo "HATA: RELEASE_SIGN_KEY bulunamadı: $(RELEASE_SIGN_KEY)"; exit 1)
+	@ls deb/*.deb >/dev/null 2>&1 || (echo "HATA: deb/*.deb yok; önce 'make deb'"; exit 1)
+	cd deb && sha256sum *.deb > SHA256SUMS
+	openssl pkey -in "$(RELEASE_SIGN_KEY)" -pubout -out deb/dlp-release.pub
+	openssl pkeyutl -sign -inkey "$(RELEASE_SIGN_KEY)" -rawin -in deb/SHA256SUMS -out deb/SHA256SUMS.sig
+	openssl pkeyutl -verify -pubin -inkey deb/dlp-release.pub -rawin -in deb/SHA256SUMS -sigfile deb/SHA256SUMS.sig
+	@if [ -d web/node_modules ]; then (cd web && npm ls --all --json > ../deb/npm-ls.json || true); fi
+	cd tools/sbom && $(GO) run . -name linuxdlp -version "$(SERVER_VERSION)" \
+		-go ../../dlp-server $$([ -f ../../dlp-agent ] && echo -go ../../dlp-agent) \
+		$$([ -s ../../deb/npm-ls.json ] && echo -npm ../../deb/npm-ls.json) > ../../deb/sbom.cdx.json
+	@echo "Release çıktıları: deb/SHA256SUMS deb/SHA256SUMS.sig deb/dlp-release.pub deb/sbom.cdx.json"
 
 certs:
 	@mkdir -p certs

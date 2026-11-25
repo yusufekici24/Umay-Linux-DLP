@@ -47,6 +47,15 @@ export default function Agents() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   })
 
+  const approve = useMutation({
+    mutationFn: (id: string) => agentsAPI.approve(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      flash({ type: 'success', text: 'Ajan kaydı onaylandı' })
+    },
+    onError: () => flash({ type: 'error', text: 'Onay başarısız' }),
+  })
+
   const restart = useMutation({
     mutationFn: (id: string) => agentsAPI.restart(id),
     onSuccess: (r) => flash({
@@ -319,6 +328,7 @@ export default function Agents() {
             {filtered.map(agent => {
               const isOnline = agent.status === 'active'
               const isBlocked = agent.status === 'blocked'
+              const isPending = agent.status === 'pending_approval'
               const isSel = selected.has(agent.id)
               return (
                 <tr key={agent.id} className={`table-row ${isSel ? 'bg-blue-500/5' : ''}`}>
@@ -332,8 +342,15 @@ export default function Agents() {
                       <Circle className={`w-2.5 h-2.5 fill-current ${isBlocked ? 'text-red-500' : isOnline ? 'text-green-500' : 'text-gray-600'}`} />
                       {isOnline ? <Wifi className="w-3 h-3 text-green-500/60" /> : <WifiOff className="w-3 h-3 text-gray-700" />}
                       <span className={`text-[10px] uppercase font-semibold tracking-wide ${isBlocked ? 'text-red-400' : isOnline ? 'text-green-400' : 'text-gray-500'}`}>
-                        {isBlocked ? 'Engelli' : isOnline ? 'Aktif' : 'Pasif'}
+                        {isPending ? 'Onay Bekliyor' : isBlocked ? 'Engelli' : isOnline ? 'Aktif' : 'Pasif'}
                       </span>
+                      {isPending && (
+                        <button onClick={() => approve.mutate(agent.id)} disabled={approve.isPending}
+                          title="Aynı hardware_id başka bir sertifikayla kayıt oldu; yalnızca makineyi tanıyorsanız onaylayın"
+                          className="ml-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 disabled:opacity-50">
+                          Onayla
+                        </button>
+                      )}
                     </div>
                   </td>
                   <td className="px-4 py-2.5">

@@ -1,5 +1,5 @@
 Package: dlp-server
-Version: 1.1.2
+Version: 1.2.0
 Architecture: amd64
 Maintainer: LinuxDLP Team <admin@linuxdlp.example>
 Installed-Size: 30000

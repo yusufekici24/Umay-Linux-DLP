@@ -54,8 +54,7 @@ func TestAuthenticateFlows(t *testing.T) {
 	users := map[string]UserState{"u1": {Role: "analyst", Active: true}}
 	m := newTestMgr(t, users, failKV{}) // Redis hatası: bellek yedeği
 	ctx := context.Background()
-	access, _ := m.GenerateAccessToken("u1", "admin", "admin") // token rolü admin, kayıt analyst
-	refresh, _ := m.GenerateRefreshToken("u1", "admin")
+	access, refresh, _, _ := m.IssueSession("u1", "admin", time.Now(), time.Hour, false) // token rolü admin, kayıt analyst
 	mw := RequireJWT(m)
 
 	if c := call(t, mw, "/x", access); c != 200 {
@@ -102,7 +101,7 @@ func TestAuthenticateFlows(t *testing.T) {
 func TestInactiveOrDeletedUser(t *testing.T) {
 	users := map[string]UserState{"u1": {Role: "analyst", Active: true}}
 	m := newTestMgr(t, users, nil)
-	access, _ := m.GenerateAccessToken("u1", "admin", "analyst")
+	access, _, _, _ := m.IssueSession("u1", "analyst", time.Now(), time.Hour, false)
 	mw := RequireJWT(m)
 	if c := call(t, mw, "/x", access); c != 200 {
 		t.Fatalf("200 beklenir, %d", c)

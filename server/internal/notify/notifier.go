@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/syslog"
+	"mime"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -133,48 +135,49 @@ func New(cfg Config) (*Notifier, error) {
 	return n, nil
 }
 
-func (n *Notifier) SendAlert(alert models.Alert, event models.Event) {
+// SendAlert alarmı yapılandırılmış kanallara gönderir. En az bir kanal denendi
+// ve hiçbiri başarılı olmadıysa hata döner (worker yeniden dener). Kısmi
+// başarıda nil döner: çalışan kanala tekrar tekrar bildirim gitmesin.
+func (n *Notifier) SendAlert(alert models.Alert, event models.Event) error {
 
 	if n.db != nil {
-		n.sendAlertDynamic(alert, event)
-		return
+		return n.sendAlertDynamic(alert, event)
 	}
 
-	msg := fmt.Sprintf("DLP ALARM [%s] AgentID=%s Type=%s",
-		alert.Severity, event.AgentID, event.Type)
+	msg := syslogAlertMsg(alert, event)
+	attempted, ok := 0, 0
+	var lastErr error
+	try := func(name string, err error) {
+		attempted++
+		if err != nil {
+			lastErr = err
+			log.Error().Err(err).Msg(name + " bildirimi gönderilemedi")
+			return
+		}
+		ok++
+	}
 
 	if n.cfg.Email.Enabled {
-		if err := n.sendEmail("DLP Kritik Alarm", msg); err != nil {
-			log.Error().Err(err).Msg("email bildirimi gönderilemedi")
-		}
+		try("email", n.sendEmail("DLP Kritik Alarm", msg))
 	}
-
 	if n.syslog != nil {
-
-		if err := n.syslog.Warning(msg); err != nil {
-			log.Error().Err(err).Msg("syslog bildirimi gönderilemedi")
-		}
+		try("syslog", n.syslog.Warning(msg))
 	}
-
 	if n.httpClient != nil {
-		if err := n.sendWebhook(alert, event); err != nil {
-			log.Error().Err(err).Msg("webhook bildirimi gönderilemedi")
-		}
+		try("webhook", n.sendWebhook(alert, event))
 	}
-
 	if n.cfg.Splunk.Enabled {
-		if err := n.sendSplunk(alert, event); err != nil {
-			log.Error().Err(err).Msg("Splunk HEC bildirimi gönderilemedi")
-		}
+		try("Splunk HEC", n.sendSplunk(alert, event))
 	}
-
 	if n.qradar != nil {
-		if err := n.sendQRadar(alert, event); err != nil {
-			log.Error().Err(err).Msg("QRadar bildirimi gönderilemedi")
-		}
+		try("QRadar", n.sendQRadar(alert, event))
 	}
 
 	log.Warn().Str("alert_id", alert.ID).Str("event_type", event.Type).Msg("alarm bildirim gönderildi")
+	if attempted > 0 && ok == 0 {
+		return fmt.Errorf("alarm hiçbir kanala iletilemedi: %w", lastErr)
+	}
+	return nil
 }
 
 func (n *Notifier) sendEmail(subject, body string) error {
@@ -186,15 +189,11 @@ func (n *Notifier) sendEmail(subject, body string) error {
 	addr := fmt.Sprintf("%s:%d", cfg.SMTPHost, cfg.SMTPPort)
 	auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
 
-	msg := strings.Join([]string{
-		fmt.Sprintf("From: %s", cfg.From),
-		fmt.Sprintf("To: %s", strings.Join(cfg.Recipients, ", ")),
-		fmt.Sprintf("Subject: %s", subject),
-		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=utf-8",
-		"",
-		body,
-	}, "\r\n")
+	recipients, err := parseRecipients(cfg.Recipients)
+	if err != nil {
+		return err
+	}
+	msg := buildMIMEMessage(cfg.From, recipients, subject, body)
 
 	tlsCfg := &tls.Config{
 		ServerName: cfg.SMTPHost,
@@ -219,7 +218,7 @@ func (n *Notifier) sendEmail(subject, body string) error {
 	if err := client.Mail(cfg.From); err != nil {
 		return err
 	}
-	for _, to := range cfg.Recipients {
+	for _, to := range recipients {
 		if err := client.Rcpt(to); err != nil {
 			return err
 		}
@@ -348,8 +347,9 @@ func (n *Notifier) sendQRadar(alert models.Alert, event models.Event) error {
 	return n.qradar.Warning(message)
 }
 
-func (n *Notifier) sendAlertDynamic(alert models.Alert, event models.Event) {
+func (n *Notifier) sendAlertDynamic(alert models.Alert, event models.Event) error {
 	sent := false
+	var lastErr error
 
 	if n.settingBool("smtp_enabled") {
 
@@ -366,6 +366,7 @@ func (n *Notifier) sendAlertDynamic(alert models.Alert, event models.Event) {
 		body := renderTemplate(bodyTmpl, vars)
 		if err := n.SendEmailDynamic(subject, body); err != nil {
 			log.Error().Err(err).Msg("email bildirimi gönderilemedi")
+			lastErr = err
 		} else {
 			sent = true
 		}
@@ -374,14 +375,14 @@ func (n *Notifier) sendAlertDynamic(alert models.Alert, event models.Event) {
 	if n.settingBool("webhook_enabled") {
 		if err := n.sendWebhookDynamic(alert, event); err != nil {
 			log.Error().Err(err).Msg("webhook bildirimi gönderilemedi")
+			lastErr = err
 		} else {
 			sent = true
 		}
 	}
 
 	if n.syslog != nil {
-		msg := fmt.Sprintf("DLP ALARM [%s] AgentID=%s Type=%s", alert.Severity, event.AgentID, event.Type)
-		_ = n.syslog.Warning(msg)
+		_ = n.syslog.Warning(syslogAlertMsg(alert, event))
 	}
 
 	log.Warn().
@@ -389,6 +390,10 @@ func (n *Notifier) sendAlertDynamic(alert models.Alert, event models.Event) {
 		Str("event_type", event.Type).
 		Bool("delivered", sent).
 		Msg("alarm işlendi")
+	if !sent && lastErr != nil {
+		return fmt.Errorf("alarm hiçbir kanala iletilemedi: %w", lastErr)
+	}
+	return nil
 }
 
 type smtpParams struct {
@@ -483,10 +488,14 @@ func (n *Notifier) SendEmailToRecipients(recipients []string, subject, body stri
 
 func sendSMTP(p smtpParams) error {
 	addr := net.JoinHostPort(p.host, p.port)
+	recipients, err := parseRecipients(p.recipients)
+	if err != nil {
+		return err
+	}
+	p.recipients = recipients
 	message := buildMIMEMessage(p.from, p.recipients, p.subject, p.body)
 
 	var client *smtp.Client
-	var err error
 
 	switch p.encryption {
 	case "tls":
@@ -633,11 +642,58 @@ func splitAndTrim(s string) []string {
 	return out
 }
 
+// Başlık değerleri ajan kaynaklı veri (hostname, kullanıcı, kural adı...)
+// içerebilir: CR/LF ve diğer kontrol karakterleri başlık enjeksiyonuna
+// (örn. "x\r\nBcc: a@b") yol açar. Hepsi boşluğa çevrilir, uzunluk sınırlanır.
+const (
+	maxHeaderLen = 200
+	maxSyslogLen = 1024
+)
+
+func stripControl(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max])
+	}
+	return strings.TrimSpace(s)
+}
+
+// encodeSubject konuyu temizleyip RFC 2047 ile kodlar (ASCII ise olduğu gibi).
+func encodeSubject(s string) string {
+	return mime.QEncoding.Encode("utf-8", stripControl(s, maxHeaderLen))
+}
+
+// parseRecipients adresleri net/mail ile doğrular ve yalnızca çıplak adresi döner.
+func parseRecipients(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	for _, r := range in {
+		a, err := mail.ParseAddress(strings.TrimSpace(r))
+		if err != nil {
+			return nil, fmt.Errorf("geçersiz alıcı adresi: %q", stripControl(r, 80))
+		}
+		out = append(out, a.Address)
+	}
+	return out, nil
+}
+
+// syslogAlertMsg RFC 5424 satır sonu enjeksiyonuna karşı ajan verisini temizler.
+func syslogAlertMsg(alert models.Alert, event models.Event) string {
+	return stripControl(fmt.Sprintf("DLP ALARM [%s] AgentID=%s Type=%s",
+		alert.Severity, event.AgentID, event.Type), maxSyslogLen)
+}
+
+// buildMIMEMessage gövde düz metindir (text/plain), bu yüzden HTML-escape
+// gerekmez; ajan verisi yalnızca başlıklarda tehlikelidir.
 func buildMIMEMessage(from string, recipients []string, subject, body string) string {
 	return strings.Join([]string{
-		"From: " + from,
-		"To: " + strings.Join(recipients, ", "),
-		"Subject: " + subject,
+		"From: " + stripControl(from, maxHeaderLen),
+		"To: " + stripControl(strings.Join(recipients, ", "), 1000),
+		"Subject: " + encodeSubject(subject),
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
 		"",

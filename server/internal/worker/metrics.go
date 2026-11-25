@@ -10,6 +10,10 @@ type Metrics struct {
 	DeadLetter atomic.Int64 // dead-letter'a taşınan
 	Retried    atomic.Int64 // yeniden kuyruğa alınan
 
+	RequeueFailed   atomic.Int64 // retry/dead-letter yazımı başarısız (iş processing'de kaldı)
+	AlertRetried    atomic.Int64 // bildirimi başarısız, yeniden deneme takvimine alınan alarm
+	AlertDeadLetter atomic.Int64 // bildirim denemeleri tükenen alarm
+
 	// OpenSearch indeksleme sonucu. Olay PostgreSQL'e yazıldıktan sonra
 	// indekslenir; hata olayı düşürmez ama arama kopyasını eksik bırakır.
 	// Bu sayaçlar performans ekranındaki "arama kopyası tutarlılığı"

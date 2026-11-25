@@ -58,6 +58,7 @@ var Rules = map[string]Rule{
 	"GET /api/v1/crl.pem":                         {Read, s("agents")},
 	"DELETE /api/v1/agents/{id}":                  {Level: AdminOnly},
 	"PATCH /api/v1/agents/{id}/group":             {Level: AdminOnly},
+	"POST /api/v1/agents/{id}/approve":            {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/revoke":             {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/unrevoke":           {Level: AdminOnly},
 	"POST /api/v1/agents/{id}/restart":            {Level: AdminOnly},
@@ -136,12 +137,17 @@ var Rules = map[string]Rule{
 
 	"GET /api/v1/audit": {Level: AdminOnly},
 
-	"GET /api/v1/me":                   {Level: Personal},
-	"POST /api/v1/auth/logout":         {Level: Personal},
-	"GET /api/v1/rbac/roles":           {Level: AdminOnly},
-	"POST /api/v1/rbac/roles":          {Level: AdminOnly},
-	"PUT /api/v1/rbac/roles/{name}":    {Level: AdminOnly},
-	"DELETE /api/v1/rbac/roles/{name}": {Level: AdminOnly},
+	"GET /api/v1/me":                    {Level: Personal},
+	"POST /api/v1/me/password":          {Level: Personal},
+	"POST /api/v1/me/mfa/setup":         {Level: Personal},
+	"POST /api/v1/me/mfa/enable":        {Level: Personal},
+	"POST /api/v1/me/mfa/disable":       {Level: Personal},
+	"POST /api/v1/users/{id}/mfa/reset": {Level: AdminOnly},
+	"POST /api/v1/auth/logout":          {Level: Personal},
+	"GET /api/v1/rbac/roles":            {Level: AdminOnly},
+	"POST /api/v1/rbac/roles":           {Level: AdminOnly},
+	"PUT /api/v1/rbac/roles/{name}":     {Level: AdminOnly},
+	"DELETE /api/v1/rbac/roles/{name}":  {Level: AdminOnly},
 
 	"POST /api/v1/enrollment/tokens":        {Level: AdminOnly},
 	"GET /api/v1/enrollment/tokens":         {Level: AdminOnly},
@@ -171,11 +177,21 @@ func Allowed(rule Rule, role string, screensFor func(string) []string) bool {
 	return false // AdminOnly ve bilinmeyen seviye
 }
 
+// mfaSetupAllowed MFA kurulumu zorunlu (claims.MFASetup) oturumda açık tek uçlar.
+var mfaSetupAllowed = map[string]bool{
+	"GET /api/v1/me": true, "POST /api/v1/me/mfa/setup": true,
+	"POST /api/v1/me/mfa/enable": true, "POST /api/v1/auth/logout": true,
+}
+
 // RequirePermission JWT middleware'inden SONRA çalışır; r.Pattern için Rules'ta
 // kayıt yoksa 403 döner (fail-closed).
 func RequirePermission(screensFor func(role string) []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c := GetClaims(r.Context()); c != nil && c.MFASetup && !mfaSetupAllowed[r.Pattern] {
+				http.Error(w, `{"code":403,"message":"MFA kurulumu gerekli"}`, http.StatusForbidden)
+				return
+			}
 			rule, ok := Rules[r.Pattern]
 			if !ok || !Allowed(rule, RoleOf(r), screensFor) {
 				http.Error(w, `{"code":403,"message":"yetersiz yetki"}`, http.StatusForbidden)

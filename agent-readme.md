@@ -2,7 +2,7 @@
 
 Linux istemcilerde çalışan, düşük kaynak tüketen tek-binary DLP ajanı. Dosya, USB, ağ,
 pano, yazıcı, e-posta, süreç ve komut kanallarını izler; hassas veriyi tespit eder,
-sunucuya raporlar ve politikaya göre engelleme/karantina uygular. `dlp-agent_*.deb`
+sunucuya raporlar ve politikaya göre (yalnızca dosya olaylarında, yazıldıktan sonra) karantina uygular; diğer kanallar yalnızca raporlanır (bkz. docs/KANAL-DAVRANIS-MATRISI.md). `dlp-agent_*.deb`
 paketi ve `systemd` ile yönetilir.
 
 > Ürün geneli için **[README.md](README.md)**, sunucu için **[server-readme.md](server-readme.md)**.

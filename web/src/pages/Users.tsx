@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Trash2, Shield, UserCheck } from 'lucide-react'
+import { Plus, Trash2, Shield, UserCheck, ShieldOff } from 'lucide-react'
 import { usersAPI, rbacAPI, type User, type RBACRolesResponse } from '../api/client'
 
 function roleColor(role: string): string {
@@ -30,6 +30,11 @@ export default function Users() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); setShowForm(false); setForm({ username: '', email: '', password: '', role: 'viewer' }) },
   })
 
+  const mfaReset = useMutation({
+    mutationFn: (id: string) => usersAPI.mfaReset(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
+  })
+
   const del = useMutation({
     mutationFn: (id: string) => usersAPI.delete(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
@@ -52,7 +57,7 @@ export default function Users() {
               <th className="text-left px-4 py-3 font-medium">E-posta</th>
               <th className="text-left px-4 py-3 font-medium">Rol</th>
               <th className="text-left px-4 py-3 font-medium">Durum</th>
-              <th className="text-left px-4 py-3 font-medium w-20"></th>
+              <th className="text-left px-4 py-3 font-medium w-24"></th>
             </tr>
           </thead>
           <tbody>
@@ -81,6 +86,15 @@ export default function Users() {
                     : <span className="badge-critical">Pasif</span>}
                 </td>
                 <td className="px-4 py-2.5">
+                  {u.mfa_enabled && (
+                    <button
+                      onClick={() => { if (window.confirm(`${u.username} için MFA sıfırlansın mı? Tüm oturumları kapanır.`)) mfaReset.mutate(u.id) }}
+                      className="text-gray-600 hover:text-amber-400 transition-colors mr-2"
+                      title="MFA sıfırla"
+                    >
+                      <ShieldOff className="w-4 h-4" />
+                    </button>
+                  )}
                   {u.username !== 'admin' && (
                     <button
                       onClick={() => del.mutate(u.id)}

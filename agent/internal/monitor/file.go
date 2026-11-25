@@ -1,11 +1,7 @@
 package monitor
 
 import (
-	"archive/zip"
-	"bytes"
-	"encoding/xml"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +32,7 @@ type FileMonitor struct {
 	watched map[string]int // dizin yolu -> watch descriptor (mükerrer izlemeyi önler)
 
 	recentMu   sync.Mutex
-	recentSeen map[string]time.Time
+	recentSeen map[string]seenFile
 }
 
 // MediaMountRoots çıkarılabilir ortamların (USB, harici disk) tipik olarak
@@ -62,8 +58,8 @@ var defaultExcludeSubstrings = []string{
 
 	"/.vscode/", "/.vscode-server/", "/.idea/", "/.cursor/",
 	"/node_modules/", "/.git/", "/.svn/", "/.hg/",
-	"/__pycache__/", "/.venv/", "/venv/", "/.tox/", "/.mypy_cache/", "/.pytest_cache/",
-	"/.ruff_cache/", "/target/", "/build/", "/dist/", "/.next/", "/.nuxt/", "/.parcel-cache/",
+	"/__pycache__/", "/.venv/", "/.tox/", "/.mypy_cache/", "/.pytest_cache/",
+	"/.ruff_cache/", "/.next/", "/.nuxt/", "/.parcel-cache/",
 	"/go/pkg/mod/", "/.cargo/registry/", "/.gradle/", "/.m2/",
 
 	"/.npm/", "/.yarn/", "/.pnpm-store/", "/.deno/", "/.bun/",
@@ -71,29 +67,50 @@ var defaultExcludeSubstrings = []string{
 	"/.docker/", "/.kube/cache/", "/.minikube/", "/.terraform/",
 
 	"/.cache/", "/.local/share/Trash/", "/.thumbnails/", "/.thumbnails",
-	"/.local/share/recently-used.xbel", "/.local/state/", "/.var/app/",
+	"/.local/share/recently-used.xbel", "/.local/state/",
 	"/.dbus/", "/.pki/", "/.gvfs/", "/.config/pulse/", "/.config/dconf/",
 	"/.config/systemd/", "/.config/ibus/", "/.config/autostart/",
-	"/var/cache/", "/var/tmp/", "/tmp/.X11-unix/", "/tmp/.ICE-unix/",
-	"/snap/", "/var/lib/snapd/", "/var/lib/docker/",
-	"/var/lib/containerd/", "/var/lib/flatpak/", "/.flatpak/",
+	"/.flatpak/",
 
 	// AI/geliştirici araçlarının iç durum dizinleri — sürekli yazılır, kullanıcı
 	// verisi değil, sadece gürültü üretir (örn. Claude Code dosya geçmişi).
 	"/.claude/file-history/", "/.claude/shell-snapshots/", "/.claude/statsig/",
 	"/.claude/todos/", "/.claude/logs/", "/.claude/projects/", "/.claude/.credentials",
 	"/.codeium/", "/.continue/", "/.aider", "/.copilot/", "/.ollama/",
+}
 
+// rootedExcludes yalnızca dosya sisteminin kökünden itibaren eşleşir (yol bileşeni
+// sınırında). Alt dize olarak eşleşirse ~/snap/<uygulama>/.../Downloads ya da
+// ~/Belgeler/run/ gibi kullanıcı verisi yanlışlıkla hariç kalırdı.
+var rootedExcludes = []string{
+	"/var/cache/", "/var/tmp/", "/tmp/.X11-unix/", "/tmp/.ICE-unix/",
+	"/snap/", "/var/lib/snapd/", "/var/lib/docker/",
+	"/var/lib/containerd/", "/var/lib/flatpak/",
 	"/var/log/journal/", "/var/lib/systemd/", "/run/", "/proc/", "/sys/",
-
 	"/var/lib/dlp-agent/", "/var/log/dlp-agent/", "/etc/dlp-agent/",
 }
 
+// buildDirNames genel adlı derleme dizinleridir; yalnızca bir proje işaret
+// dosyasının yanındaysa (go.mod, package.json ...) hariç tutulur, aksi halde
+// ~/Belgeler/build/ gibi kullanıcı verisi olabilir.
+var buildDirNames = map[string]bool{"build": true, "dist": true, "target": true, "venv": true}
+
+var projectMarkers = []string{"go.mod", "package.json", "Cargo.toml", "pom.xml", "build.gradle",
+	"setup.py", "pyproject.toml", "CMakeLists.txt", "Makefile", "requirements.txt"}
+
+// sandboxUserDirs Flatpak (~/.var/app/<id>/) altında kullanıcı dosyası taşıyan dizinlerdir.
+var sandboxUserDirs = map[string]bool{"Downloads": true, "Documents": true, "Desktop": true}
+
+// defaultExcludeExtensions yalnızca içerik taşımayan derleme/kilit artıklarını ve
+// tamamlanınca asıl ada rename edilen tarayıcı indirme dosyalarını kapsar.
+// .bak/.old/.tmp/.cache gibi uzantılar KASITLI olarak yok: veri sızdırmak için
+// uzantı değiştirmek yeterli olmasın. Çıkarılabilir ortamda hiçbir uzantı atlanmaz.
+// Rename sonrası asıl dosya IN_MOVED_TO ile taranır.
 var defaultExcludeExtensions = map[string]bool{
-	".swp": true, ".swo": true, ".swn": true, ".tmp": true, ".temp": true,
+	".swp": true, ".swo": true, ".swn": true,
 	".part": true, ".partial": true, ".crdownload": true, ".download": true,
-	".pyc": true, ".pyo": true, ".class": true, ".o": true, ".so.cache": true,
-	".lock": true, ".pid": true, ".bak": true, ".old": true, ".cache": true,
+	".pyc": true, ".pyo": true, ".class": true, ".o": true,
+	".lock": true, ".pid": true,
 }
 
 const debounceWindow = 30 * time.Second
@@ -123,7 +140,7 @@ func NewFileMonitor(watchPaths, excludePaths []string, maxSizeMB int,
 		wds:          make(map[int]string),
 		watched:      make(map[string]int),
 		stopCh:       make(chan struct{}),
-		recentSeen:   make(map[string]time.Time),
+		recentSeen:   make(map[string]seenFile),
 	}
 
 	go m.gcRecentLoop()
@@ -318,6 +335,11 @@ func (m *FileMonitor) handleEvent(mask uint32, path string) {
 	case mask&unix.IN_MOVED_TO != 0:
 		details["action"] = "move_to"
 		eventType = apitypes.EventFileTransfer
+		// Tarayıcı indirmesi (.part -> asıl ad) ve taşınan dosyalar rename ile
+		// gelir, IN_CLOSE_WRITE üretmez; asıl dosya burada taranır.
+		if mask&unix.IN_ISDIR == 0 && !m.shouldDebounce(path) {
+			m.scanFileContent(path, details)
+		}
 	case mask&unix.IN_DELETE != 0:
 		details["action"] = "delete"
 	default:
@@ -331,13 +353,20 @@ func (m *FileMonitor) handleEvent(mask uint32, path string) {
 	}
 	action, _, rule := m.engine.Evaluate(eventType, evalContent)
 	if rule == nil {
-		// Politika kuralı eşleşmese bile korunan doküman kopyası kritik olaydır.
+		// Politika kuralı eşleşmese bile korunan doküman kopyası kritik olaydır;
+		// taranamayan içerik de sessizce geçilmez (yalnızca boyut sınırı aşımı
+		// medya dışında gürültü olduğundan atlanır).
+		sev := apitypes.SeverityCritical
 		if details["fingerprint_match"] == "" {
-			return
+			if details["scan_status"] == "" ||
+				details["scan_reason"] == reasonSize && !isMediaPath(path) {
+				return
+			}
+			sev = apitypes.SeverityWarning
 		}
 		m.reporter.Send(apitypes.Event{
 			Type:      eventType,
-			Severity:  apitypes.SeverityCritical,
+			Severity:  sev,
 			Details:   details,
 			Timestamp: time.Now().UTC(),
 		})
@@ -373,14 +402,21 @@ func (m *FileMonitor) handleEvent(mask uint32, path string) {
 }
 
 func (m *FileMonitor) scanFileContent(path string, details map[string]string) {
-	content := extractTextFromFile(path)
+	s := newSink(true)
+	extractFile(path, m.maxSizeBytes, s)
+
+	if len(s.reasons) > 0 {
+		details["scan_status"] = "unscannable"
+		details["scan_reason"] = strings.Join(s.reasons, ",")
+	}
+	content := s.buf.String()
 	if content == "" {
 		return
 	}
 
 	details["_content"] = content
 
-	matches := ScanText(content)
+	matches := s.matches
 	if len(matches) > 0 {
 		types := make([]string, 0, len(matches))
 		for _, match := range matches {
@@ -405,319 +441,29 @@ func (m *FileMonitor) scanFileContent(path string, details map[string]string) {
 	}
 }
 
-func extractTextFromFile(path string) string {
-	ext := strings.ToLower(filepath.Ext(path))
-
-	switch ext {
-	case ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp":
-		return extractOfficeText(path)
-	case ".doc", ".xls", ".ppt":
-
-		return extractBinaryStrings(path, 512*1024)
-	case ".pdf":
-		return extractPDFText(path)
-	case ".rtf":
-		return extractRTFText(path)
-	case ".txt", ".csv", ".log", ".sql", ".json", ".xml",
-		".html", ".htm", ".md", ".rst", ".yaml", ".yml",
-		".ini", ".conf", ".cfg", ".properties", ".env",
-		".py", ".js", ".ts", ".go", ".java", ".cs", ".rb",
-		".sh", ".bash", ".zsh", ".ps1":
-		return readPlainText(path, 128*1024)
-	case "":
-
-		return extractByMagic(path)
-	default:
-
-		return tryAsText(path, 64*1024)
-	}
-}
-
-func extractOfficeText(path string) string {
-	r, err := zip.OpenReader(path)
-	if err != nil {
-		return ""
-	}
-	defer r.Close()
-
-	var sb strings.Builder
-	for _, f := range r.File {
-		if !isOfficeContentXML(f.Name) {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, 256*1024))
-		rc.Close()
-		if readErr != nil || len(data) == 0 {
-			continue
-		}
-		sb.WriteString(xmlToPlainText(data))
-		sb.WriteByte(' ')
-	}
-	return sb.String()
-}
-
-func isOfficeContentXML(name string) bool {
-	name = strings.ToLower(name)
-	return name == "word/document.xml" ||
-		name == "content.xml" ||
-		name == "xl/sharedstrings.xml" ||
-		strings.HasPrefix(name, "xl/worksheets/sheet") && strings.HasSuffix(name, ".xml") ||
-		strings.HasPrefix(name, "ppt/slides/slide") && strings.HasSuffix(name, ".xml") ||
-		name == "word/footnotes.xml" ||
-		name == "word/endnotes.xml" ||
-		name == "word/comments.xml"
-}
-
-func xmlToPlainText(data []byte) string {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	dec.Strict = false
-	var sb strings.Builder
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		if cd, ok := tok.(xml.CharData); ok {
-			text := strings.TrimSpace(string(cd))
-			if text != "" {
-				sb.WriteString(text)
-				sb.WriteByte(' ')
-			}
-		}
-	}
-	return sb.String()
-}
-
-func extractPDFText(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	buf := make([]byte, 2*1024*1024)
-	n, _ := f.Read(buf)
-	if n < 4 {
-		return ""
-	}
-	buf = buf[:n]
-
-	if !bytes.HasPrefix(buf, []byte("%PDF")) {
-		return ""
-	}
-
-	var sb strings.Builder
-	i := 0
-	for i < len(buf) {
-		if buf[i] == '(' {
-
-			i++
-			start := i
-			depth := 1
-			for i < len(buf) && depth > 0 {
-				if buf[i] == '\\' {
-					i += 2
-					continue
-				}
-				if buf[i] == '(' {
-					depth++
-				} else if buf[i] == ')' {
-					depth--
-				}
-				i++
-			}
-			chunk := buf[start : i-1]
-			for _, b := range chunk {
-				if b >= 32 && b < 127 {
-					sb.WriteByte(b)
-				}
-			}
-			sb.WriteByte(' ')
-		} else {
-			i++
-		}
-	}
-
-	result := sb.String()
-
-	if len(strings.TrimSpace(result)) < 20 {
-		return extractBinaryStrings(path, 2*1024*1024)
-	}
-	return result
-}
-
-func extractRTFText(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) < 5 {
-		return ""
-	}
-	if !bytes.HasPrefix(data, []byte(`{\rtf`)) {
-		return ""
-	}
-	if len(data) > 512*1024 {
-		data = data[:512*1024]
-	}
-
-	var sb strings.Builder
-	i := 0
-	for i < len(data) {
-		switch data[i] {
-		case '\\':
-
-			i++
-			if i < len(data) && data[i] == '\'' {
-				i += 3
-			} else {
-				for i < len(data) && (data[i] >= 'a' && data[i] <= 'z' || data[i] >= 'A' && data[i] <= 'Z') {
-					i++
-				}
-
-				for i < len(data) && (data[i] >= '0' && data[i] <= '9' || data[i] == '-') {
-					i++
-				}
-			}
-		case '{', '}':
-			i++
-		default:
-			if data[i] >= 32 && data[i] < 127 {
-				sb.WriteByte(data[i])
-			} else if data[i] == '\n' || data[i] == '\r' {
-				sb.WriteByte(' ')
-			}
-			i++
-		}
-	}
-	return sb.String()
-}
-
-func extractBinaryStrings(path string, maxBytes int64) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	buf := make([]byte, maxBytes)
-	n, _ := f.Read(buf)
-	if n == 0 {
-		return ""
-	}
-	buf = buf[:n]
-
-	var sb strings.Builder
-	runStart := -1
-	for i, b := range buf {
-		if b >= 32 && b < 127 {
-			if runStart < 0 {
-				runStart = i
-			}
-		} else {
-			if runStart >= 0 && i-runStart >= 6 {
-				sb.Write(buf[runStart:i])
-				sb.WriteByte(' ')
-			}
-			runStart = -1
-		}
-	}
-	if runStart >= 0 && len(buf)-runStart >= 6 {
-		sb.Write(buf[runStart:])
-	}
-	return sb.String()
-}
-
-func readPlainText(path string, maxBytes int) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	buf := make([]byte, maxBytes)
-	n, err := f.Read(buf)
-	if err != nil || n == 0 {
-		return ""
-	}
-	buf = buf[:n]
-
-	check := n
-	if check > 512 {
-		check = 512
-	}
-	for _, b := range buf[:check] {
-		if b == 0 {
-			return ""
-		}
-	}
-	return string(buf)
-}
-
-func tryAsText(path string, maxBytes int) string {
-	text := readPlainText(path, maxBytes)
-	if text != "" {
-		return text
-	}
-
-	return extractBinaryStrings(path, int64(maxBytes))
-}
-
-func extractByMagic(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	magic := make([]byte, 8)
-	n, _ := f.Read(magic)
-	f.Close()
-	if n < 4 {
-		return ""
-	}
-
-	switch {
-	case bytes.HasPrefix(magic[:n], []byte("%PDF")):
-		return extractPDFText(path)
-	case bytes.HasPrefix(magic[:n], []byte("PK\x03\x04")):
-
-		return extractOfficeText(path)
-	case bytes.HasPrefix(magic[:n], []byte(`{\rtf`)):
-		return extractRTFText(path)
-	case magic[0] == 0xD0 && magic[1] == 0xCF && magic[2] == 0x11 && magic[3] == 0xE0:
-
-		return extractBinaryStrings(path, 512*1024)
-	default:
-
-		return readPlainText(path, 64*1024)
-	}
-}
-
 func (m *FileMonitor) isExcluded(path string) bool {
-
-	// Geçici/kilit dosyaları ve gürültü uzantıları çıkarılabilir ortamda da
-	// gürültüdür — her yerde atlanır (medya muafiyetinden önce değerlendirilir).
-	ext := strings.ToLower(filepath.Ext(path))
-	if defaultExcludeExtensions[ext] {
-		return true
-	}
-
 	base := filepath.Base(path)
+	// Yalnızca kullanıcı adı taşıyan kilit dosyaları: her yerde atlanır.
 	if strings.HasPrefix(base, ".#") ||
-		strings.HasPrefix(base, "#") ||
-		strings.HasSuffix(base, "~") ||
 		strings.HasPrefix(base, "~$") ||
 		strings.HasPrefix(base, ".~lock.") ||
-		strings.HasPrefix(base, ".goutputstream-") ||
 		strings.HasPrefix(base, ".nfs") {
 		return true
 	}
 
 	// Çıkarılabilir ortam (USB/harici disk) mount köklerini geniş varsayılan
 	// hariç tutmalardan muaf tut. /run/media aksi halde hem "/run" hem "/run/"
-	// kuralına takılır; oysa USB izleme DLP'nin çekirdek işlevidir.
+	// kuralına takılır; oysa USB izleme DLP'nin çekirdek işlevidir. Medyada
+	// hiçbir uzantı/ad kalıbı da atlanmaz.
 	if isMediaPath(path) {
 		return false
+	}
+
+	if defaultExcludeExtensions[strings.ToLower(filepath.Ext(path))] ||
+		strings.HasPrefix(base, "#") ||
+		strings.HasSuffix(base, "~") ||
+		strings.HasPrefix(base, ".goutputstream-") {
+		return true
 	}
 
 	for _, exc := range m.excludePaths {
@@ -729,12 +475,49 @@ func (m *FileMonitor) isExcluded(path string) bool {
 		}
 	}
 
+	dir := path + "/"
+	for _, root := range rootedExcludes {
+		if strings.HasPrefix(dir, root) {
+			return true
+		}
+	}
+
 	for _, sub := range defaultExcludeSubstrings {
 		if strings.Contains(path, sub) {
 			return true
 		}
 	}
 
+	if i := strings.Index(path, "/.var/app/"); i >= 0 {
+		user := false
+		for _, c := range strings.Split(path[i+len("/.var/app/"):], "/") {
+			if sandboxUserDirs[c] {
+				user = true
+			}
+		}
+		if !user {
+			return true
+		}
+	}
+
+	return isBuildArtifact(path)
+}
+
+// isBuildArtifact yol bileşenlerinden biri genel adlı bir derleme dizini ve
+// üst dizininde proje işaret dosyası varsa true döner.
+func isBuildArtifact(path string) bool {
+	parts := strings.Split(path, "/")
+	for i := 1; i < len(parts); i++ {
+		if !buildDirNames[parts[i]] {
+			continue
+		}
+		parent := strings.Join(parts[:i], "/")
+		for _, mk := range projectMarkers {
+			if _, err := os.Stat(filepath.Join(parent, mk)); err == nil {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -749,14 +532,27 @@ func isMediaPath(path string) bool {
 	return false
 }
 
+// seenFile son taranan dosya sürümünü (boyut+mtime) ve zamanını tutar.
+type seenFile struct {
+	size  int64
+	mtime int64
+	at    time.Time
+}
+
+// shouldDebounce aynı dosya sürümünü (yol+boyut+mtime) pencere içinde ikinci kez
+// taramayı önler; içerik değiştiyse (boyut ya da mtime farklı) yeniden taranır.
 func (m *FileMonitor) shouldDebounce(path string) bool {
+	cur := seenFile{at: time.Now()}
+	if st, err := os.Stat(path); err == nil {
+		cur.size, cur.mtime = st.Size(), st.ModTime().UnixNano()
+	}
 	m.recentMu.Lock()
 	defer m.recentMu.Unlock()
-	now := time.Now()
-	if last, ok := m.recentSeen[path]; ok && now.Sub(last) < debounceWindow {
+	if last, ok := m.recentSeen[path]; ok && cur.at.Sub(last.at) < debounceWindow &&
+		last.size == cur.size && last.mtime == cur.mtime {
 		return true
 	}
-	m.recentSeen[path] = now
+	m.recentSeen[path] = cur
 	return false
 }
 
@@ -771,7 +567,7 @@ func (m *FileMonitor) gcRecentLoop() {
 			cutoff := time.Now().Add(-debounceWindow)
 			m.recentMu.Lock()
 			for k, t := range m.recentSeen {
-				if t.Before(cutoff) {
+				if t.at.Before(cutoff) {
 					delete(m.recentSeen, k)
 				}
 			}

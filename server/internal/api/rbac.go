@@ -87,14 +87,17 @@ func (h *RBACHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	username := claims.ActorID
 	var user models.AdminUser
-	if err := h.db.Select("username").First(&user, "id = ?", claims.ActorID).Error; err == nil {
+	if err := h.db.Select("username", "mfa_enabled", "auth_source").First(&user, "id = ?", claims.ActorID).Error; err == nil {
 		username = user.Username
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":  claims.ActorID,
-		"username": username,
-		"role":     claims.Role,
-		"screens":  h.screensForRole(claims.Role),
+		"user_id":            claims.ActorID,
+		"username":           username,
+		"role":               claims.Role,
+		"screens":            h.screensForRole(claims.Role),
+		"mfa_enabled":        user.MFAEnabled,
+		"auth_source":        user.AuthSource,
+		"mfa_setup_required": claims.MFASetup,
 	})
 }
 

@@ -33,15 +33,17 @@ func (h *AgentPackageHandler) Download(w http.ResponseWriter, r *http.Request) {
 	serverIP := h.getSetting("server_external_ip")
 	agentPort := h.getSetting("server_agent_port")
 	adminPort := h.getSetting("server_admin_port")
-	token := h.getSetting("mass_enrollment_token")
 
 	if serverIP == "" {
 		writeError(w, http.StatusBadRequest,
 			"sunucu IP'si tanımlanmamış — Ayarlar > server_external_ip alanını doldurun")
 		return
 	}
-	if token == "" {
-		writeError(w, http.StatusInternalServerError, "enrollment token bulunamadı")
+	// Ham token DB'de saklanmadığından her indirmede yeni, sınırlı ömürlü bir
+	// toplu token üretilir; yalnızca bu zip'in içinde (setup.conf) bulunur.
+	token, err := h.issueMassToken(caller.ActorID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "token üretilemedi")
 		return
 	}
 	if agentPort == "" {
@@ -139,37 +141,45 @@ func (h *AgentPackageHandler) PackageInfo(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// issueMassToken süresi dolmuş/tükenmiş toplu token'ları temizler ve yenisini
+// üretir (30 gün, en fazla 100 kullanım). Ham değer yalnızca döndürülür.
+func (h *AgentPackageHandler) issueMassToken(actor string) (string, error) {
+	h.db.Where("description LIKE ? AND (expires_at < ? OR (max_uses >= 0 AND used_count >= max_uses))",
+		models.MassEnrollDescription+"%", time.Now().UTC()).Delete(&models.EnrollmentToken{})
+
+	raw, err := secureHexToken(32)
+	if err != nil {
+		return "", err
+	}
+	et := models.EnrollmentToken{
+		Token:       models.HashEnrollmentToken(raw),
+		Hashed:      true,
+		Description: models.MassEnrollDescription + " (paket indirme)",
+		MaxUses:     models.MassEnrollMaxUses,
+		ExpiresAt:   time.Now().UTC().Add(models.MassEnrollTTL),
+		CreatedBy:   actor,
+	}
+	if err := h.db.Create(&et).Error; err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+// RegenerateToken dağıtılmış tüm toplu token'ları geçersiz kılar (eski paketler
+// artık kayıt olamaz); yeni paket indirildiğinde yeni token üretilir.
 func (h *AgentPackageHandler) RegenerateToken(w http.ResponseWriter, r *http.Request) {
 	caller := auth.GetClaims(r.Context())
 
-	var oldSetting models.AppSetting
-	if err := h.db.Where("key = ?", "mass_enrollment_token").First(&oldSetting).Error; err == nil && oldSetting.Value != "" {
-		h.db.Where("token = ?", oldSetting.Value).Delete(&models.EnrollmentToken{})
-	}
-
-	newToken, err := secureHexToken(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "token üretilemedi")
+	if err := h.db.Where("description LIKE ?", models.MassEnrollDescription+"%").
+		Delete(&models.EnrollmentToken{}).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "token'lar iptal edilemedi")
 		return
 	}
-
-	et := models.EnrollmentToken{
-		Token:       newToken,
-		Description: "mass-enrollment (rotated)",
-		MaxUses:     -1,
-		ExpiresAt:   time.Now().UTC().Add(10 * 365 * 24 * time.Hour),
-		CreatedBy:   "system",
-	}
-	if err := h.db.Create(&et).Error; err != nil {
-		writeError(w, http.StatusInternalServerError, "token DB'e yazılamadı")
-		return
-	}
-	h.db.Model(&models.AppSetting{}).Where("key = ?", "mass_enrollment_token").Update("value", newToken)
 
 	writeAudit(h.db, "admin", caller.ActorID, "agent.token.regenerate", "enrollment_token", "",
-		extractIP(r), "mass enrollment token yenilendi")
+		extractIP(r), "toplu enrollment token'ları iptal edildi")
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "token yenilendi"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "eski paket token'ları iptal edildi; yeni paketi indirin"})
 }
 
 func (h *AgentPackageHandler) getSetting(key string) string {

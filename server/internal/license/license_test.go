@@ -3,8 +3,11 @@ package license
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,14 +54,18 @@ func TestDecode_RejectsTamperedPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// max_agents alanını şişirmeye çalışan saldırgan: payload'ı değiştirir.
-	tampered := []byte(string(raw))
-	for i := range tampered {
-		if tampered[i] == '5' {
-			tampered[i] = '9'
-			break
-		}
+	// max_agents alanını şişirmeye çalışan saldırgan: imzayı koruyup payload'ı değiştirir.
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
 	}
+	payload, _ := base64.StdEncoding.DecodeString(env.Payload)
+	forged := strings.Replace(string(payload), `"max_agents":5`, `"max_agents":9999`, 1)
+	if forged == string(payload) {
+		t.Fatal("test payload'ı değiştirilemedi")
+	}
+	env.Payload = base64.StdEncoding.EncodeToString([]byte(forged))
+	tampered, _ := json.Marshal(env)
 	if _, err := Decode(tampered, pub); err == nil {
 		t.Fatal("kurcalanmış lisans kabul edildi")
 	}

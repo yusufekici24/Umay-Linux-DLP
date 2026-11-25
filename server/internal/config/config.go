@@ -5,6 +5,9 @@ import (
 	"log/syslog"
 	"os"
 	"strconv"
+	"strings"
+
+	"github.com/rs/zerolog/log"
 )
 
 type Config struct {
@@ -20,7 +23,11 @@ type Config struct {
 type ServerConfig struct {
 	AgentPort int
 	AdminPort int
-	Host      string
+	Host      string // genel dinleme adresi (HOST)
+	// AgentHost/AdminHost: AGENT_LISTEN / ADMIN_LISTEN ile ayrı ayrı ezilebilir
+	// (örn. paneli yalnızca yönetim ağına bağlamak). Boşsa Host kullanılır.
+	AgentHost string
+	AdminHost string
 }
 
 type DBConfig struct {
@@ -30,6 +37,8 @@ type DBConfig struct {
 	Password string
 	DBName   string
 	SSLMode  string
+	// SSLRootCert: DB_SSLROOTCERT — verify-ca/verify-full için CA paketi yolu.
+	SSLRootCert string
 }
 
 type RedisConfig struct {
@@ -44,10 +53,13 @@ type JWTConfig struct {
 }
 
 type TLSConfig struct {
-	CACertPath     string
-	CAKeyPath      string
-	ServerCertPath string
-	ServerKeyPath  string
+	CACertPath string
+	CAKeyPath  string
+	// IntermediateCertPath: ara CA sertifikası. Doluysa CAKeyPath ara CA'nın
+	// anahtarıdır (kök anahtar sunucuda bulunmaz); CACertPath yalnızca kök CA'dır.
+	IntermediateCertPath string
+	ServerCertPath       string
+	ServerKeyPath        string
 }
 
 type OpenSearchConfig struct {
@@ -101,12 +113,12 @@ func Load() (*Config, error) {
 			Host:      env("HOST", "0.0.0.0"),
 		},
 		DB: DBConfig{
-			Host:     env("DB_HOST", "localhost"),
-			Port:     envInt("DB_PORT", 5432),
-			User:     env("DB_USER", "dlp"),
-			Password: env("DB_PASSWORD", ""),
-			DBName:   env("DB_NAME", "linuxdlp"),
-			SSLMode:  env("DB_SSLMODE", "disable"),
+			Host:        env("DB_HOST", "localhost"),
+			Port:        envInt("DB_PORT", 5432),
+			User:        env("DB_USER", "dlp"),
+			Password:    env("DB_PASSWORD", ""),
+			DBName:      env("DB_NAME", "linuxdlp"),
+			SSLRootCert: env("DB_SSLROOTCERT", ""),
 		},
 		Redis: RedisConfig{
 			Addr:     env("REDIS_ADDR", "localhost:6379"),
@@ -118,10 +130,11 @@ func Load() (*Config, error) {
 			PublicKeyPath:  env("JWT_PUBLIC_KEY", "certs/jwt_public.pem"),
 		},
 		TLS: TLSConfig{
-			CACertPath:     env("TLS_CA_CERT", "certs/ca.crt"),
-			CAKeyPath:      env("TLS_CA_KEY", "certs/ca.key"),
-			ServerCertPath: env("TLS_SERVER_CERT", "certs/server.crt"),
-			ServerKeyPath:  env("TLS_SERVER_KEY", "certs/server.key"),
+			CACertPath:           env("TLS_CA_CERT", "certs/ca.crt"),
+			CAKeyPath:            env("TLS_CA_KEY", "certs/ca.key"),
+			IntermediateCertPath: env("TLS_INTERMEDIATE_CERT", ""),
+			ServerCertPath:       env("TLS_SERVER_CERT", "certs/server.crt"),
+			ServerKeyPath:        env("TLS_SERVER_KEY", "certs/server.key"),
 		},
 		Notify: NotifyConfig{
 			EmailEnabled:     envBool("EMAIL_ENABLED", false),
@@ -165,11 +178,43 @@ func Load() (*Config, error) {
 		Replicas:   envInt("OPENSEARCH_REPLICAS", 0),
 	}
 
+	cfg.Server.AgentHost = env("AGENT_LISTEN", cfg.Server.Host)
+	cfg.Server.AdminHost = env("ADMIN_LISTEN", cfg.Server.Host)
+
+	mode, warn := ResolveSSLMode(cfg.DB.Host, os.Getenv("DB_SSLMODE"))
+	cfg.DB.SSLMode = mode
+	if warn != "" {
+		log.Warn().Msg(warn)
+	}
+
 	if cfg.DB.Password == "" {
 		return nil, fmt.Errorf("DB_PASSWORD ortam değişkeni zorunlu")
 	}
 
 	return cfg, nil
+}
+
+// isLocalDBHost: loopback adresi veya UNIX soketi dizini (/ ile başlar).
+func isLocalDBHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasPrefix(h, "/")
+}
+
+// ResolveSSLMode DB_SSLMODE kararını verir. Boşsa: yerel bağlantıda "disable"
+// (mevcut davranış), uzak host'ta "verify-full". Uzak host'ta "disable"
+// açıkça seçilirse uyarı döner (engellenmez: eski dağıtımlar kırılmasın).
+func ResolveSSLMode(host, requested string) (mode, warning string) {
+	requested = strings.TrimSpace(requested)
+	local := isLocalDBHost(host)
+	switch {
+	case requested == "" && local:
+		return "disable", ""
+	case requested == "":
+		return "verify-full", ""
+	case requested == "disable" && !local:
+		return requested, "DB_SSLMODE=disable: uzak veritabanı (" + host + ") bağlantısı şifresiz; verify-full önerilir"
+	}
+	return requested, ""
 }
 
 func env(key, fallback string) string {

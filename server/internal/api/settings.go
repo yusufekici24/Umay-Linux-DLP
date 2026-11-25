@@ -32,6 +32,18 @@ var policyAffectingSettings = map[string]bool{
 	"data_masking_enabled": true,
 }
 
+const settingMask = "********"
+
+// maskSetting sır değerini API yanıtında maskeler. Bayrak yerine anahtar
+// listesine de bakılır: eski kurulumlarda webhook_headers satırı Encrypted=false
+// ile oluşmuş olabilir (düz metin değer bir sonraki kayıtta şifrelenir).
+func maskSetting(key, val string, encrypted bool) string {
+	if (encrypted || secret.IsSecretKey(key)) && val != "" {
+		return settingMask
+	}
+	return val
+}
+
 func (h *SettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 	var settings []models.AppSetting
 	if err := h.db.Order("key").Find(&settings).Error; err != nil {
@@ -41,14 +53,11 @@ func (h *SettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, 0, len(settings))
 	for _, s := range settings {
-		val := s.Value
-		if s.Encrypted && val != "" {
-			val = "********"
-		}
+		val := maskSetting(s.Key, s.Value, s.Encrypted)
 		out = append(out, map[string]any{
 			"key":       s.Key,
 			"value":     val,
-			"encrypted": s.Encrypted,
+			"encrypted": s.Encrypted || secret.IsSecretKey(s.Key),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -81,15 +90,21 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		// Hassas anahtarlar: maskeyi DB'ye yazma (mevcut sırrı koru), aksi halde
 		// düz metni AES-256-GCM ile şifreleyerek sakla.
-		if secret.IsSecretKey(key) {
-			if value == "********" {
+		isSecret := secret.IsSecretKey(key)
+		if isSecret {
+			if value == settingMask {
 				continue
 			}
 			value = secret.EncryptSecret(value)
 		}
+		upd := map[string]any{"value": value}
+		if isSecret {
+			// Eski satırlarda (örn. webhook_headers) bayrak false olabilir.
+			upd["encrypted"] = true
+		}
 		if err := h.db.Model(&models.AppSetting{}).
 			Where("key = ?", key).
-			Update("value", value).Error; err != nil {
+			Updates(upd).Error; err != nil {
 			writeError(w, http.StatusInternalServerError, "ayar güncellenemedi: "+key)
 			return
 		}
@@ -165,9 +180,5 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "ayar bulunamadı")
 		return
 	}
-	val := s.Value
-	if s.Encrypted && val != "" {
-		val = "********"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": s.Key, "value": val})
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.Key, "value": maskSetting(s.Key, s.Value, s.Encrypted)})
 }

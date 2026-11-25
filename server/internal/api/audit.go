@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/linuxdlp/server/internal/db/models"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -21,7 +22,9 @@ func writeAudit(db *gorm.DB, actorType, actorID, action, resource, resourceID, i
 		Details:    details,
 		Timestamp:  time.Now().UTC(),
 	}
-	db.Create(&entry)
+	if err := db.Create(&entry).Error; err != nil {
+		log.Error().Err(err).Str("action", action).Str("actor", actorID).Msg("denetim kaydı yazılamadı")
+	}
 }
 
 type AuditHandler struct {
