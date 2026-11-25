@@ -2,14 +2,46 @@ package monitor
 
 import (
 	"fmt"
+	"os"
+	"os/user"
 	"strings"
+	"syscall"
 
 	"github.com/linuxdlp/agent/internal/localnotify"
 	"github.com/linuxdlp/agent/pkg/apitypes"
 	"github.com/rs/zerolog/log"
 )
 
-var localNotify = localnotify.New()
+// localNotify ajan ↔ kullanıcı-oturumu daemon IPC sunucusu (Listen: StartLocalIPC).
+var localNotify = localnotify.NewServer(localnotify.SocketPath)
+
+// StartLocalIPC IPC soketini açar. Pano işleyicisi (varsa) önceden kayıtlı
+// olmalı ki daemon'lara pano okuması istendiği bildirilsin.
+func StartLocalIPC() error { return localNotify.Listen() }
+
+// eventUID olayın ait olduğu kullanıcının uid'ini bulur: önce details["uid"],
+// sonra details["user"] (kullanıcı adı), en son hedef dosyanın sahibi.
+// Bilinmiyorsa (sistem olayı) false: bildirim HİÇ KİMSEYE gönderilmez —
+// yanlış kullanıcıya göstermek (sızıntı) göstermemekten kötüdür; olay yine
+// de raporlanır ve journald'e yazılır.
+func eventUID(details map[string]string) (uint32, bool) {
+	if uid, ok := localnotify.UIDFromString(details["uid"]); ok {
+		return uid, true
+	}
+	if name := details["user"]; name != "" {
+		if u, err := user.Lookup(name); err == nil {
+			return localnotify.UIDFromString(u.Uid)
+		}
+	}
+	if p := details["path"]; p != "" {
+		if fi, err := os.Lstat(p); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				return st.Uid, true
+			}
+		}
+	}
+	return 0, false
+}
 
 func enrichPolicyDetails(details map[string]string, rule *apitypes.PolicyRule, action apitypes.Action) {
 	if rule == nil {
@@ -46,7 +78,12 @@ func notifyIfNeeded(action apitypes.Action, rule *apitypes.PolicyRule, details m
 		return
 	}
 
-	localNotify.Send(notifyTitle(action), notifyBody(action, rule, details))
+	uid, ok := eventUID(details)
+	if !ok {
+		log.Debug().Str("rule_id", rule.ID).Msg("bildirim atlandı: olayın kullanıcısı bilinmiyor")
+		return
+	}
+	localNotify.Notify(uid, notifyTitle(action), notifyBody(action, rule, details))
 }
 
 // notifyTitle masaüstü bildiriminin resmi başlığını üretir.
@@ -71,7 +108,7 @@ func notifyBody(action apitypes.Action, rule *apitypes.PolicyRule, details map[s
 		b.WriteString(loc)
 	}
 	b.WriteString("\nUygulanan işlem: ")
-	b.WriteString(actionOfficial(action))
+	b.WriteString(actionOfficial(action, details))
 	return b.String()
 }
 
@@ -110,10 +147,15 @@ func locationPhrase(details map[string]string) string {
 }
 
 // actionOfficial uygulanan eylemin kullanıcıya gösterilecek resmi karşılığı.
-func actionOfficial(action apitypes.Action) string {
+// block yalnızca dosya kanalında (yazıldıktan sonra karantina) uygulanır; diğer
+// kanallarda engelleme yoktur (docs/KANAL-DAVRANIS-MATRISI.md), metin bunu abartmaz.
+func actionOfficial(action apitypes.Action, details map[string]string) string {
 	switch action {
 	case apitypes.ActionBlock:
-		return "Erişim engellendi ve içerik karantinaya alındı."
+		if details["path"] != "" && details["source"] != "clipboard" {
+			return "Dosya karantinaya alındı ve yöneticiye bildirildi."
+		}
+		return "Bu işlem politika gereği yasaktır; kayıt altına alındı ve yöneticiye bildirildi."
 	case apitypes.ActionNotify:
 		return "İşlem kayıt altına alındı ve yöneticiye bildirildi."
 	case apitypes.ActionAlert:

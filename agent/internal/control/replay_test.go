@@ -1,6 +1,9 @@
 package control
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ func freshCmd(id string) apitypes.AgentCommand {
 }
 
 func TestReplayGuard_DedupRejectsSecondUse(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 	cmd := freshCmd("abc-1")
 
 	if err := g.admit(cmd, true); err != nil {
@@ -28,7 +31,7 @@ func TestReplayGuard_DedupRejectsSecondUse(t *testing.T) {
 }
 
 func TestReplayGuard_ExpiredRejected(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 	cmd := apitypes.AgentCommand{
 		Command:   apitypes.CmdRestart,
 		CommandID: "old-1",
@@ -40,7 +43,7 @@ func TestReplayGuard_ExpiredRejected(t *testing.T) {
 }
 
 func TestReplayGuard_FutureRejected(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 	cmd := apitypes.AgentCommand{
 		Command:   apitypes.CmdRestart,
 		CommandID: "future-1",
@@ -52,7 +55,7 @@ func TestReplayGuard_FutureRejected(t *testing.T) {
 }
 
 func TestReplayGuard_RequireFreshMissingFields(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 
 	noTS := apitypes.AgentCommand{Command: apitypes.CmdUpdate, CommandID: "u-1"}
 	if err := g.admit(noTS, true); err == nil {
@@ -66,7 +69,7 @@ func TestReplayGuard_RequireFreshMissingFields(t *testing.T) {
 }
 
 func TestReplayGuard_LowImpactAllowsMissingFields(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 	cmd := apitypes.AgentCommand{Command: apitypes.CmdReportHealth}
 	if err := g.admit(cmd, false); err != nil {
 		t.Fatalf("düşük etkili komut alanlar eksik olsa da kabul edilmeliydi: %v", err)
@@ -74,7 +77,7 @@ func TestReplayGuard_LowImpactAllowsMissingFields(t *testing.T) {
 }
 
 func TestReplayGuard_RateLimit(t *testing.T) {
-	g := newReplayGuard()
+	g := newReplayGuard("")
 	// Token kovası 5 ile başlar; benzersiz/taze komutlarla hızla tüketilince
 	// reddetmeye başlamalı.
 	rejected := false
@@ -91,5 +94,42 @@ func TestReplayGuard_RateLimit(t *testing.T) {
 	}
 	if !rejected {
 		t.Fatal("hız sınırı kısa sürede çok sayıda komutu reddetmeliydi")
+	}
+}
+
+func TestReplayGuard_PersistsAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay_seen.json")
+	cmd := apitypes.AgentCommand{Command: apitypes.CmdRestart, CommandID: "p-1", IssuedAt: time.Now()}
+	if err := newReplayGuard(path).admit(cmd, true); err != nil {
+		t.Fatal(err)
+	}
+	// "Yeniden başlatma": yeni guard aynı dosyadan yüklenir.
+	if err := newReplayGuard(path).admit(cmd, true); err == nil {
+		t.Fatal("yeniden başlatmadan sonra replay kabul edildi")
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("dosya izni: %v %v", fi, err)
+	}
+}
+
+func TestReplayGuard_PersistTTLAndCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	g := newReplayGuard(path)
+	g.seen["old"] = time.Now().Add(-time.Hour) // TTL (15dk) dolmuş
+	g.seen["fresh"] = time.Now()
+	g.persist()
+	g2 := newReplayGuard(path)
+	if _, ok := g2.seen["old"]; ok {
+		t.Fatal("TTL'i dolan kayıt yüklendi")
+	}
+	if _, ok := g2.seen["fresh"]; !ok {
+		t.Fatal("taze kayıt yüklenmedi")
+	}
+	for i := 0; i < maxSeenEntries+50; i++ {
+		g.seen[fmt.Sprintf("id-%d", i)] = time.Now()
+	}
+	g.persist()
+	if len(g.seen) > maxSeenEntries {
+		t.Fatalf("boyut sınırı aşıldı: %d", len(g.seen))
 	}
 }

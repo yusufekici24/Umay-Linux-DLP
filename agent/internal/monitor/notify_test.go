@@ -38,8 +38,13 @@ func TestNotifyBody_MultiTypeBlock(t *testing.T) {
 	if !strings.Contains(body, "IBAN") || !strings.Contains(body, "Kredi Kartı Numarası") {
 		t.Fatalf("birden çok tür listelenmeliydi:\n%s", body)
 	}
-	if !strings.Contains(body, "Erişim engellendi ve içerik karantinaya alındı.") {
-		t.Fatalf("block eylemi resmi karşılığıyla gösterilmeliydi:\n%s", body)
+	// Dosya dışı kanalda block engelleme değildir; metin karantina/engelleme iddia etmemeli.
+	if strings.Contains(body, "karantina") || strings.Contains(body, "engellendi") {
+		t.Fatalf("dosya dışı block karantina/engelleme iddia etmemeli:\n%s", body)
+	}
+	details["path"] = "/media/usb/x.csv"
+	if body := notifyBody(apitypes.ActionBlock, rule, details); !strings.Contains(body, "Dosya karantinaya alındı") {
+		t.Fatalf("dosya kanalında block karantina olarak gösterilmeliydi:\n%s", body)
 	}
 }
 

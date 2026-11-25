@@ -8,13 +8,13 @@ import (
 	"github.com/linuxdlp/server/internal/auth"
 )
 
-// main.go'da jwtMiddleware/RequireJWTQuery ile sarılan her rota auth.Rules'ta olmalı.
+// main.go'da jwtMiddleware ile sarılan her rota auth.Rules'ta olmalı.
 func TestEveryJWTRouteHasRule(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`adminMux\.Handle\("([A-Z]+ [^"]+)",\s*(jwtMiddleware|auth\.RequireJWTQuery)`)
+	re := regexp.MustCompile(`adminMux\.Handle\("([A-Z]+ [^"]+)",\s*(jwtMiddleware)`)
 	m := re.FindAllStringSubmatch(string(src), -1)
 	if len(m) < 50 {
 		t.Fatalf("beklenenden az JWT rotası bulundu: %d", len(m))

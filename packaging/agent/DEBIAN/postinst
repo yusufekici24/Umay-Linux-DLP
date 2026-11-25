@@ -6,7 +6,7 @@ CERTS_DIR="$CONFIG_DIR/certs"
 CONFIG_FILE="$CONFIG_DIR/config.yaml"
 SETUP_CONF="$CONFIG_DIR/setup.conf"
 
-mkdir -p "$CERTS_DIR" /var/lib/dlp-agent /var/log/dlp-agent
+mkdir -p "$CERTS_DIR" /var/lib/dlp-agent /var/lib/dlp-agent/update /var/log/dlp-agent
 
 chown -R dlp-agent:dlp-agent /var/lib/dlp-agent /var/log/dlp-agent
 chown root:dlp-agent "$CONFIG_DIR"
@@ -14,10 +14,21 @@ chmod 750 "$CONFIG_DIR"
 chmod 750 "$CERTS_DIR"
 chmod 700 /var/lib/dlp-agent /var/log/dlp-agent
 
+# CUPS block → iş iptali (cancel) başka kullanıcıların işleri için CUPS yönetici
+# grubu ister. Grup yoksa (CUPS kurulu değil) atlanır; unit'te SupplementaryGroups
+# kullanılmaz çünkü olmayan grup servisi başlatmaz.
+if getent group lpadmin >/dev/null 2>&1; then
+    usermod -aG lpadmin dlp-agent 2>/dev/null || true
+fi
+
 if [ -f "$SETUP_CONF" ]; then
     chown root:dlp-agent "$SETUP_CONF" 2>/dev/null || true
     chmod 600 "$SETUP_CONF" 2>/dev/null || true
 fi
+
+# Eski (<=1.1.2) dosya tabanlı bildirim/gerekçe köprüsünün herkesçe okunabilir
+# artıkları (O7): RuntimeDirectoryPreserve=yes nedeniyle kalmış olabilir.
+rm -rf /run/dlp-agent/notifications /run/dlp-agent/justify 2>/dev/null || true
 
 # Masaüstü bildirim göstericisini (systemd --user) tüm kullanıcılar için bir
 # sonraki oturum açılışından itibaren etkinleştir. Daemon tek-örnek kilidi
@@ -42,7 +53,11 @@ for _uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); d
 done
 
 enable_and_restart() {
+    # Enrollment (root) control_pub.pem'i root sahipli yazmış olabilir; ajan okuyabilmeli.
+    chown -R dlp-agent:dlp-agent /var/lib/dlp-agent 2>/dev/null || true
     systemctl daemon-reload
+    # Uzaktan güncelleme yardımcısı (root, dar): ajan isteği bırakınca path unit tetikler.
+    systemctl enable --now dlp-agent-update.path >/dev/null 2>&1 || true
     systemctl enable dlp-agent.service >/dev/null 2>&1 || true
     systemctl restart dlp-agent.service
     echo ""

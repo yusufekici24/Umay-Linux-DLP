@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -18,15 +19,26 @@ import (
 	"gorm.io/gorm"
 )
 
+// EnrollmentHandler: caCert/caKey sertifikayı İMZALAYAN CA'dır (ara CA kurulumunda
+// ara CA). rootCert ajanların güvendiği kök CA'dır; ara CA kullanılıyorsa
+// ajana verilen sertifika zinciri yaprak+ara CA olur.
 type EnrollmentHandler struct {
-	db     *gorm.DB
-	caCert *x509.Certificate
-	caKey  *rsa.PrivateKey
-	licMgr *license.Manager
+	db       *gorm.DB
+	caCert   *x509.Certificate
+	caKey    *rsa.PrivateKey
+	rootCert *x509.Certificate
+	licMgr   *license.Manager
 }
 
 func NewEnrollmentHandler(db *gorm.DB, caCert *x509.Certificate, caKey *rsa.PrivateKey) *EnrollmentHandler {
 	return &EnrollmentHandler{db: db, caCert: caCert, caKey: caKey}
+}
+
+// WithRoot ajanların güvendiği kök CA'yı bağlar (imzalayan ara CA ise). Verilmezse
+// imzalayan CA aynı zamanda köktür (eski kurulum).
+func (h *EnrollmentHandler) WithRoot(root *x509.Certificate) *EnrollmentHandler {
+	h.rootCert = root
+	return h
 }
 
 // WithLicense lisans yöneticisini bağlar; bağlıysa Enroll ajan limiti ve
@@ -81,7 +93,8 @@ func (h *EnrollmentHandler) CreateToken(w http.ResponseWriter, r *http.Request) 
 	tokenStr := fmt.Sprintf("%x", rawToken)
 
 	t := models.EnrollmentToken{
-		Token:       tokenStr,
+		Token:       models.HashEnrollmentToken(tokenStr),
+		Hashed:      true,
 		Description: desc,
 		MaxUses:     maxUses,
 		ExpiresAt:   time.Now().UTC().Add(time.Duration(expiresInH) * time.Hour),
@@ -94,7 +107,12 @@ func (h *EnrollmentHandler) CreateToken(w http.ResponseWriter, r *http.Request) 
 
 	writeAudit(h.db, "admin", caller.ActorID, "enrollment.token.create", "enrollment_token", t.ID,
 		extractIP(r), "enrollment token oluşturuldu")
-	writeJSON(w, http.StatusCreated, t)
+	// Ham token yalnızca burada, bir kez döner; DB'de yalnızca özeti vardır.
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": t.ID, "token": tokenStr, "description": t.Description,
+		"max_uses": t.MaxUses, "used_count": t.UsedCount,
+		"expires_at": t.ExpiresAt, "created_by": t.CreatedBy, "created_at": t.CreatedAt,
+	})
 }
 
 func (h *EnrollmentHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +138,112 @@ func (h *EnrollmentHandler) DeleteToken(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+var errTokenSpent = errors.New("token süresi dolmuş veya kullanım limiti aşıldı")
+
+// enrollDenied lisans gibi "izin yok" (403) nedenlerini token hatalarından ayırır.
+type enrollDenied struct{ error }
+
+// enrollTx tek bir kilitli işlem içindeki depo adımlarıdır.
+type enrollTx interface {
+	// ConsumeToken kullanım hakkını TEK atomik UPDATE ile düşer; hak yoksa false.
+	ConsumeToken(tokenHash string, now time.Time) (bool, error)
+	CountAgents() (int64, error)
+	// CreatePlaceholder sertifika seri numarası için "enrolled" ajan satırı açar;
+	// ajan sayacı kayıt tamamlanmadan da dolu görünür (lisans yarışı kapanır).
+	CreatePlaceholder(serial, cn, ip string, now time.Time) error
+}
+
+type enrollStore interface {
+	Atomic(fn func(enrollTx) error) error
+}
+
+// reserveEnrollment token kullanımı + lisans sınırı + ajan satırı rezervasyonunu
+// tek kilit/işlem altında yapar: aynı anda N kayıt gelse de sınır aşılamaz.
+func reserveEnrollment(st enrollStore, licCheck func(active int64) error, tokenHash string, now time.Time, serial, cn, ip string) error {
+	return st.Atomic(func(tx enrollTx) error {
+		ok, err := tx.ConsumeToken(tokenHash, now)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errTokenSpent
+		}
+		if licCheck != nil {
+			n, err := tx.CountAgents()
+			if err != nil {
+				return err
+			}
+			if err := licCheck(n); err != nil {
+				return enrollDenied{err} // işlem geri alınır, token hakkı harcanmaz
+			}
+		}
+		return tx.CreatePlaceholder(serial, cn, ip, now)
+	})
+}
+
+// enrollLockKey ajan kaydı için pg_advisory_xact_lock anahtarı.
+const enrollLockKey = 7301001
+
+type gormEnrollStore struct{ db *gorm.DB }
+
+func (s gormEnrollStore) Atomic(fn func(enrollTx) error) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", enrollLockKey).Error; err != nil {
+			return err
+		}
+		return fn(gormEnrollTx{tx})
+	})
+}
+
+type gormEnrollTx struct{ tx *gorm.DB }
+
+// consumeTokenSQL: sınır + süre kontrolü ve artış tek ifadede.
+const consumeTokenSQL = "UPDATE enrollment_tokens SET used_count = used_count + 1 " +
+	"WHERE token = ? AND (max_uses < 0 OR used_count < max_uses) AND expires_at > ?"
+
+func (t gormEnrollTx) ConsumeToken(hash string, now time.Time) (bool, error) {
+	res := t.tx.Exec(consumeTokenSQL, hash, now)
+	return res.RowsAffected == 1, res.Error
+}
+
+func (t gormEnrollTx) CountAgents() (n int64, err error) {
+	err = t.tx.Model(&models.Agent{}).Where("status <> ?", "revoked").Count(&n).Error
+	return
+}
+
+func (t gormEnrollTx) CreatePlaceholder(serial, cn, ip string, now time.Time) error {
+	return t.tx.Create(&models.Agent{
+		Hostname: cn, IPAddress: ip, CertSerial: serial, Status: AgentStatusEnrolled, LastSeen: now,
+	}).Error
+}
+
+// signAgentCert istemci sertifikası imzalar; geçerlilik imzalayan CA'nın
+// bitişini aşamaz (aksi halde zincir doğrulaması erken çöker).
+func signAgentCert(issuer *x509.Certificate, key *rsa.PrivateKey, pub any, cn string, serial *big.Int, now time.Time) ([]byte, error) {
+	notBefore := now.UTC().Add(-1 * time.Minute)
+	notAfter := now.UTC().Add(365 * 24 * time.Hour)
+	if notAfter.After(issuer.NotAfter) {
+		notAfter = issuer.NotAfter
+	}
+	if !notAfter.After(notBefore) {
+		return nil, errors.New("imzalayan CA süresi dolmuş")
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   cn,
+			Organization: []string{"LinuxDLP"},
+			Country:      []string{"TR"},
+		},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	}
+	return x509.CreateCertificate(rand.Reader, tmpl, issuer, pub, key)
+}
+
 func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	if h.caKey == nil || h.caCert == nil {
 		writeError(w, http.StatusServiceUnavailable, "enrollment devre dışı: CA anahtarı yapılandırılmamış")
@@ -143,25 +267,11 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tokHash := models.HashEnrollmentToken(req.Token)
 	var tok models.EnrollmentToken
-	if err := h.db.Where("token = ?", req.Token).First(&tok).Error; err != nil {
+	if err := h.db.Where("token = ?", tokHash).First(&tok).Error; err != nil || !tok.TokenMatches(req.Token) {
 		writeError(w, http.StatusUnauthorized, "geçersiz token")
 		return
-	}
-	if !tok.IsValid() {
-		writeError(w, http.StatusUnauthorized, "token süresi dolmuş veya kullanım limiti aşıldı")
-		return
-	}
-
-	// Lisans denetimi: kapsam (ajan sayısı) dolmuşsa veya lisans süresi
-	// geçmişse yeni ajan kaydı reddedilir; mevcut ajanlar etkilenmez.
-	if h.licMgr != nil {
-		var active int64
-		h.db.Model(&models.Agent{}).Where("status <> ?", "revoked").Count(&active)
-		if err := h.licMgr.EnrollCheck(active, time.Now()); err != nil {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
 	}
 
 	block, _ := pem.Decode([]byte(req.CSR))
@@ -189,31 +299,49 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	if cn == "" {
 		cn = req.Hostname
 	}
-
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:   cn,
-			Organization: []string{"LinuxDLP"},
-			Country:      []string{"TR"},
-		},
-		NotBefore:             time.Now().UTC().Add(-1 * time.Minute),
-		NotAfter:              time.Now().UTC().Add(365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		BasicConstraintsValid: true,
+	if cn == "" {
+		cn = "unknown"
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, h.caCert, csr.PublicKey, h.caKey)
+	// Token hakkı, lisans sınırı (ajan sayısı/süre) ve ajan satırı tek kilit
+	// altında; mevcut ajanlar etkilenmez.
+	var licCheck func(int64) error
+	if h.licMgr != nil {
+		licCheck = func(active int64) error { return h.licMgr.EnrollCheck(active, time.Now()) }
+	}
+	now := time.Now().UTC()
+	if err := reserveEnrollment(gormEnrollStore{h.db}, licCheck, tokHash, now, serial.String(), cn, extractIP(r)); err != nil {
+		var denied enrollDenied
+		switch {
+		case errors.Is(err, errTokenSpent):
+			writeError(w, http.StatusUnauthorized, err.Error())
+		case errors.As(err, &denied):
+			writeError(w, http.StatusForbidden, denied.Error())
+		default:
+			log.Error().Err(err).Msg("enrollment rezervasyonu başarısız")
+			writeError(w, http.StatusInternalServerError, "dahili hata")
+		}
+		return
+	}
+
+	certDER, err := signAgentCert(h.caCert, h.caKey, csr.PublicKey, cn, serial, now)
 	if err != nil {
+		h.db.Where("cert_serial = ? AND status = ?", serial.String(), AgentStatusEnrolled).Delete(&models.Agent{})
 		writeError(w, http.StatusInternalServerError, "sertifika imzalanamadı")
 		return
 	}
 
-	h.db.Model(&tok).UpdateColumn("used_count", gorm.Expr("used_count + 1"))
-
+	// Ara CA kullanılıyorsa yaprak + ara CA zinciri döner: ajan agent.crt'yi
+	// LoadX509KeyPair ile yükleyip tüm zinciri sunar, sunucu kökle doğrular.
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-	caCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.caCert.Raw})
+	root := h.rootCert
+	if root == nil {
+		root = h.caCert
+	}
+	if !root.Equal(h.caCert) {
+		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.caCert.Raw})...)
+	}
+	caCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})
 
 	log.Info().Str("cn", cn).Str("ip", extractIP(r)).Msg("agent sertifikası imzalandı")
 	writeAudit(h.db, "agent", cn, "enrollment.cert.issued", "certificate", serial.String(),
@@ -222,5 +350,7 @@ func (h *EnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"cert":    string(certPEM),
 		"ca_cert": string(caCertPEM),
+		// Kontrol imza anahtarının public kısmı: ajan ilk kayıtta sabitler (TOFU, O12).
+		"control_pub": ControlPublicKeyB64(),
 	})
 }

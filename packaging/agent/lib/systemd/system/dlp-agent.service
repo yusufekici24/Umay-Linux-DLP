@@ -17,7 +17,9 @@ RestartSec=10s
 TimeoutStopSec=30s
 
 # /run/dlp-agent dizinini systemd oluştursun (ProtectSystem=strict altında
-# ajan /run'a yazamaz). Masaüstü notify daemon'unun okuyabilmesi için 0755.
+# ajan /run'a yazamaz). İçinde yalnızca ipc.sock (0666) bulunur; kullanıcı
+# daemon'larının soketi bulabilmesi için dizin 0755 (traverse). Kimlik
+# doğrulama soket izinlerine değil SO_PEERCRED'e dayanır. AF_UNIX zaten izinli.
 RuntimeDirectory=dlp-agent
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
@@ -26,7 +28,10 @@ NoNewPrivileges=yes
 PrivateTmp=no
 ProtectSystem=strict
 ProtectHome=no
-ReadWritePaths=/var/lib/dlp-agent /var/log/dlp-agent /home /media /mnt /tmp /run/media
+# /sys/devices: USB aygıt denetimi (usb_control) yalnızca
+# /sys/devices/.../usbN-M/authorized dosyasına "0" yazar. ProtectKernelTunables
+# /sys'i salt okunur yaptığı için yalnızca bu alt ağaç yazılabilir açılır.
+ReadWritePaths=/var/lib/dlp-agent /var/log/dlp-agent /home /media /mnt /tmp /run/media /sys/devices
 ReadOnlyPaths=/etc/dlp-agent
 
 # CAP_DAC_OVERRIDE + CAP_FOWNER: blok modunda başka kullanıcılara ait hassas
@@ -34,8 +39,18 @@ ReadOnlyPaths=/etc/dlp-agent
 # denied"). CAP_DAC_READ_SEARCH tarama için her dosyayı okumayı sağlar.
 # CAP_NET_ADMIN: netlink proc connector ile çekirdekten exec olaylarını dinleyip
 # terminal komutlarını denetlemek için (komut loglama).
-AmbientCapabilities=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
+# Faz 2 (gerçek önleme) — her yetenek tek bir iş için:
+# CAP_SYS_ADMIN: (1) BLKROSET ioctl'ü (readonly_unlisted; çekirdek bunu
+# CAP_SYS_ADMIN'e bağlar), (2) fanotify_init(FAN_CLASS_CONTENT) izin olayları.
+# Geniş bir yetenektir; etkisi NoNewPrivileges + seccomp (@mount/@privileged
+# reddi) ile sınırlanır ve yalnızca usb_control/usb_write politikası açıkken
+# kullanılır. authorized=0 yazmak için ek yetenek gerekmez (CAP_DAC_OVERRIDE
+# zaten var + ReadWritePaths).
+# CAP_SYS_PTRACE: fanotify olayında açan iş parçacığının open bayraklarını
+# /proc/<tid>/syscall'dan okumak için (olay fd'si özgün bayrakları vermez).
+# Yalnızca okuma amaçlı kullanılır; ptrace(2) çağrısı yapılmaz.
+AmbientCapabilities=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_NET_RAW CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_PTRACE
 
 PrivateDevices=no
 ProtectKernelModules=yes
@@ -55,6 +70,9 @@ UMask=0077
 
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @swap @reboot @obsolete @cpu-emulation @debug
+# fanotify_init/fanotify_mark @privileged içinde; USB yazma engeli (usb_write=block) için
+# yalnızca bu ikisi geri açılır (sonraki olumlu atama listeye ekler).
+SystemCallFilter=fanotify_init fanotify_mark
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 

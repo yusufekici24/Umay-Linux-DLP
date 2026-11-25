@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/linuxdlp/agent/internal/audit"
+	"github.com/linuxdlp/agent/internal/controlsig"
 	"github.com/linuxdlp/agent/internal/quarantine"
+	"github.com/linuxdlp/agent/internal/updater"
 	"github.com/linuxdlp/agent/internal/updatesig"
+	"github.com/linuxdlp/agent/internal/version"
 	"github.com/linuxdlp/agent/pkg/apitypes"
 	"github.com/rs/zerolog/log"
 )
@@ -41,15 +44,15 @@ type Reporter interface {
 }
 
 type Handler struct {
-	auditLog      *audit.Logger
-	reporter      Reporter
-	binaryPath    string
-	serviceName   string
-	caCertPath    string
-	httpClient    *http.Client
-	allowSelfExec bool
-	requestExit   func(code int)
-	replay        *replayGuard
+	auditLog    *audit.Logger
+	reporter    Reporter
+	dataDir     string
+	pin         controlsig.Pin
+	agentID     func() string
+	caCertPath  string
+	httpClient  *http.Client
+	requestExit func(code int)
+	replay      *replayGuard
 	// allowedDownloadHost: update binary'si yalnızca bu host'tan indirilebilir
 	// (yapılandırılmış sunucu). SSRF / saldırgan-kontrollü kaynak engellenir.
 	allowedDownloadHost string
@@ -60,10 +63,13 @@ type Handler struct {
 }
 
 type Options struct {
-	BinaryPath  string
-	ServiceName string
-	CACertPath  string
-	HTTPClient  *http.Client
+	// DataDir: kontrol anahtarı pini (control_pub.pem), replay listesi ve
+	// güncelleme dizini (update/) burada tutulur.
+	DataDir string
+	// AgentID: komutun hedef ajanı kontrolü için (kayıt sonrası belli olur).
+	AgentID    func() string
+	CACertPath string
+	HTTPClient *http.Client
 	// ServerURL: update indirme host'unu sabitlemek (pinning) için kullanılır.
 	ServerURL string
 
@@ -71,12 +77,6 @@ type Options struct {
 }
 
 func New(auditLog *audit.Logger, reporter Reporter, opts Options) *Handler {
-	if opts.BinaryPath == "" {
-		opts.BinaryPath = "/usr/bin/dlp-agent"
-	}
-	if opts.ServiceName == "" {
-		opts.ServiceName = "dlp-agent.service"
-	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = http.DefaultClient
 	}
@@ -86,16 +86,20 @@ func New(auditLog *audit.Logger, reporter Reporter, opts Options) *Handler {
 			allowedHost = u.Host
 		}
 	}
+	replayPath := ""
+	if opts.DataDir != "" {
+		replayPath = filepath.Join(opts.DataDir, "replay_seen.json")
+	}
 	return &Handler{
 		auditLog:            auditLog,
 		reporter:            reporter,
-		binaryPath:          opts.BinaryPath,
-		serviceName:         opts.ServiceName,
+		dataDir:             opts.DataDir,
+		pin:                 controlsig.Pin{Path: filepath.Join(opts.DataDir, "control_pub.pem")},
+		agentID:             opts.AgentID,
 		caCertPath:          opts.CACertPath,
 		httpClient:          opts.HTTPClient,
-		allowSelfExec:       true,
 		requestExit:         opts.RequestExit,
-		replay:              newReplayGuard(),
+		replay:              newReplayGuard(replayPath),
 		allowedDownloadHost: allowedHost,
 	}
 }
@@ -123,24 +127,35 @@ func (h *Handler) Dispatch(cmd apitypes.AgentCommand) {
 		"command_id": cmd.CommandID,
 	})
 
-	// Replay / tazelik / hız sınırı kontrolü — yürütmeden önce.
-	if err := h.replay.admit(cmd, highImpact(cmd.Command)); err != nil {
+	reject := func(reason string) {
 		log.Warn().
 			Str("command", string(cmd.Command)).
 			Str("command_id", cmd.CommandID).
-			Err(err).
+			Str("reason", reason).
 			Msg("agent komutu reddedildi")
 		h.auditLog.Warn("agent komutu reddedildi", map[string]string{
 			"command":    string(cmd.Command),
 			"command_id": cmd.CommandID,
-			"reason":     err.Error(),
+			"reason":     reason,
 		})
 		h.reportResult(CommandResult{
 			CommandID: cmd.CommandID,
 			Command:   string(cmd.Command),
 			Success:   false,
-			Message:   "reddedildi: " + err.Error(),
+			Message:   "reddedildi: " + reason,
 		})
+	}
+
+	// İmza (O12): replay/hız sınırından ÖNCE; imzasız çöp komut replay tablosunu
+	// ya da token kovasını tüketemez. Doğrulanmadan hiçbir komut uygulanmaz.
+	if err := h.verifySignature(cmd); err != nil {
+		reject("imza doğrulanamadı: " + err.Error())
+		return
+	}
+
+	// Replay / tazelik / hız sınırı kontrolü — yürütmeden önce.
+	if err := h.replay.admit(cmd, highImpact(cmd.Command)); err != nil {
+		reject(err.Error())
 		return
 	}
 	if cmd.CommandID == "" || cmd.IssuedAt.IsZero() {
@@ -173,12 +188,12 @@ func (h *Handler) Dispatch(cmd apitypes.AgentCommand) {
 		}
 
 	case apitypes.CmdUpdate:
-		err := h.update(cmd.DownloadURL, cmd.ExpectedSHA, cmd.TargetVer, cmd.Signature)
+		err := h.update(cmd.DownloadURL, cmd.ExpectedSHA, cmd.TargetVer, cmd.Signature, cmd.CommandID)
 		result.Success = err == nil
 		if err != nil {
 			result.Message = err.Error()
 		} else {
-			result.Message = "güncelleme başarılı, yeniden başlatılıyor"
+			result.Message = "güncelleme hazırlandı; yardımcı servis (dlp-agent-update) uygulayacak"
 		}
 
 	case apitypes.CmdShutdown:
@@ -283,9 +298,24 @@ func (h *Handler) exitAfterReport(code int) {
 	}()
 }
 
-func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature string) error {
-	// Eşzamanlı update'leri seri hale getir: aynı geçici dosya/rename üzerinde
-	// yarış olmasın.
+// verifySignature komutu sabitlenmiş kontrol anahtarıyla doğrular.
+func (h *Handler) verifySignature(cmd apitypes.AgentCommand) error {
+	id := ""
+	if h.agentID != nil {
+		id = h.agentID()
+	}
+	return h.pin.VerifyCommand(id, controlsig.Command{
+		AgentID: cmd.AgentID, Command: string(cmd.Command), CommandID: cmd.CommandID,
+		IssuedAt: cmd.IssuedAt, Target: cmd.Target, DownloadURL: cmd.DownloadURL,
+		ExpectedSHA: cmd.ExpectedSHA, TargetVer: cmd.TargetVer, ReleaseSig: cmd.Signature,
+	}, cmd.CtrlSig)
+}
+
+// update doğrulanmış binary'yi güncelleme dizinine indirir ve istek dosyası
+// yazar; /usr/bin'e yazma ve yeniden başlatma root yetkili dlp-agent-update
+// yardımcısındadır (O11), imza/sürüm orada YENİDEN doğrulanır.
+func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature, commandID string) error {
+	// Eşzamanlı update'leri seri hale getir: aynı geçici dosya üzerinde yarış olmasın.
 	h.updateMu.Lock()
 	defer h.updateMu.Unlock()
 
@@ -298,12 +328,18 @@ func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature string) 
 	if signature == "" {
 		return errors.New("signature boş — imzasız güncelleme reddedildi")
 	}
+	if h.dataDir == "" {
+		return errors.New("data_dir tanımsız")
+	}
 
 	// 1) İMZA: gömülü release public key ile (sürüm + beklenen SHA) doğrula.
-	// Sunucu/kontrol kanalı ele geçirilse bile geçerli imza üretilemediği için
-	// keyfi binary yüklenemez. Geçersizse İNDİRME bile yapılmaz.
+	// Geçersizse İNDİRME bile yapılmaz.
 	if err := updatesig.Verify(targetVer, expectedSHA, signature); err != nil {
 		return fmt.Errorf("imza doğrulama başarısız: %w", err)
+	}
+	// Sürüm düşürme/eşitlik erken reddi (yardımcı yine de kendi kontrolünü yapar).
+	if !version.Newer(targetVer, version.String()) {
+		return fmt.Errorf("sürüm reddedildi: hedef %s mevcut %s sürümünden yeni değil", targetVer, version.String())
 	}
 
 	// 2) HOST PINNING: binary yalnızca yapılandırılmış sunucudan, https ile.
@@ -311,7 +347,11 @@ func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature string) 
 		return err
 	}
 
-	tmpFile := filepath.Join(filepath.Dir(h.binaryPath), ".dlp-agent.new")
+	updDir := filepath.Join(h.dataDir, "update")
+	staged := filepath.Join(updDir, updater.StagedName)
+	if err := os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
+		return fmt.Errorf("güncelleme dizini oluşturulamadı: %w", err)
+	}
 
 	resp, err := h.httpClient.Get(downloadURL)
 	if err != nil {
@@ -322,53 +362,73 @@ func (h *Handler) update(downloadURL, expectedSHA, targetVer, signature string) 
 		return fmt.Errorf("indirme başarısız: HTTP %d", resp.StatusCode)
 	}
 
-	out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	out, err := os.OpenFile(staged, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("geçici dosya oluşturulamadı: %w", err)
 	}
 
 	hasher := sha256.New()
 	mw := io.MultiWriter(out, hasher)
-	// İndirme boyutu tavanı: imza/SHA bütünlüğü korusa da, ele geçirilmiş bir
-	// sunucu SHA kontrolüne varılmadan diski doldurabilir. Ajan binary'si ~10MB;
-	// tavan fazlasıyla yüksek. Aşılırsa SHA uyuşmaz ve güncelleme reddedilir.
+	// İndirme boyutu tavanı: ele geçirilmiş bir sunucu SHA kontrolüne varılmadan
+	// diski doldurmasın.
 	limited := io.LimitReader(resp.Body, maxUpdateBinarySize+1)
 	written, err := io.Copy(mw, limited)
+	out.Close()
 	if err != nil {
-		out.Close()
-		os.Remove(tmpFile)
+		os.Remove(staged)
 		return fmt.Errorf("yazma hatası: %w", err)
 	}
-	out.Close()
 	if written > maxUpdateBinarySize {
-		os.Remove(tmpFile)
+		os.Remove(staged)
 		return fmt.Errorf("güncelleme binary'si boyut sınırını aşıyor (%d bayt)", maxUpdateBinarySize)
 	}
-
 	got := hex.EncodeToString(hasher.Sum(nil))
 	if got != expectedSHA {
-		os.Remove(tmpFile)
+		os.Remove(staged)
 		return fmt.Errorf("SHA-256 uyuşmazlığı: beklenen=%s alınan=%s", expectedSHA, got)
 	}
 
-	backup := h.binaryPath + ".bak"
-	if err := os.Rename(h.binaryPath, backup); err != nil {
-		os.Remove(tmpFile)
-		return fmt.Errorf("yedekleme başarısız: %w", err)
+	// İstek en son, atomik rename ile yazılır: path unit yalnızca tamamlanmış
+	// bir istekte tetiklenir.
+	reqBytes, _ := json.Marshal(updater.Request{
+		Version: targetVer, SHA256: got, Signature: signature, CommandID: commandID,
+	})
+	reqPath := filepath.Join(updDir, updater.RequestName)
+	if err := os.WriteFile(reqPath+".tmp", reqBytes, 0o600); err != nil {
+		return fmt.Errorf("istek yazılamadı: %w", err)
+	}
+	if err := os.Rename(reqPath+".tmp", reqPath); err != nil {
+		return fmt.Errorf("istek yerleştirilemedi: %w", err)
 	}
 
-	if err := os.Rename(tmpFile, h.binaryPath); err != nil {
-
-		_ = os.Rename(backup, h.binaryPath)
-		return fmt.Errorf("binary değiştirme başarısız: %w", err)
-	}
-
-	h.auditLog.Info("agent güncellendi", map[string]string{
+	h.auditLog.Info("agent güncellemesi hazırlandı", map[string]string{
 		"target_version": targetVer,
 		"sha256":         got,
 	})
+	return nil
+}
 
-	return h.restart()
+// ReportUpdateResult yardımcının (dlp-agent-update) bıraktığı sonucu açılışta
+// sunucuya raporlar ve dosyayı siler.
+func (h *Handler) ReportUpdateResult() {
+	if h.dataDir == "" {
+		return
+	}
+	p := filepath.Join(h.dataDir, "update", updater.ResultName)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(p)
+	var res updater.Result
+	if json.Unmarshal(raw, &res) != nil {
+		return
+	}
+	h.auditLog.Info("agent güncelleme sonucu", map[string]string{
+		"version": res.Version, "success": fmt.Sprintf("%t", res.Success), "message": res.Message,
+	})
+	h.reportResult(CommandResult{Command: "update", Success: res.Success,
+		Message: fmt.Sprintf("%s (hedef %s)", res.Message, res.Version)})
 }
 
 // checkDownloadHost update binary'sinin yalnızca https ile ve yapılandırılmış

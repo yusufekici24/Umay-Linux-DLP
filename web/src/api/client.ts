@@ -7,38 +7,60 @@ export const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+// Access token yalnızca bellekte (JS değişkeni) tutulur: XSS localStorage'tan kalıcı token
+// çalamaz, ve Authorization başlığıyla gittiği için CSRF yüzeyi yoktur. Sayfa yenilenince
+// HttpOnly refresh cookie'siyle yeniden alınır (restoreSession). Rol/ekran listesi yalnızca
+// UI ipucudur; yetki kararı sunucudadır.
+let accessToken: string | null = null
+
+export const hasAccessToken = () => accessToken !== null
+
+// Eski sürümün localStorage'daki token'ları: açılışta silinir (refresh, geçiş için bir kez gövdede gönderilir).
+const legacyRefresh = localStorage.getItem('dlp_refresh')
+localStorage.removeItem('dlp_token')
+localStorage.removeItem('dlp_refresh')
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('dlp_token')
-  if (token) config.headers.Authorization = `Bearer ${token}`
+  if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`
   return config
 })
 
-const SESSION_KEYS = ['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user']
+const SESSION_KEYS = ['dlp_role', 'dlp_screens', 'dlp_user']
 
 function endSession() {
+  accessToken = null
   SESSION_KEYS.forEach((k) => localStorage.removeItem(k))
   window.location.href = '/login'
 }
 
 // Eşzamanlı 401'lerde tek bir refresh çağrısı (refresh token tek kullanımlık).
 let refreshing: Promise<string> | null = null
+let legacyBody: string | null = legacyRefresh
 
 function refreshAccessToken(): Promise<string> {
   if (!refreshing) {
-    const refresh = localStorage.getItem('dlp_refresh')
-    // Interceptor'sız çıplak axios: refresh'in kendi 401'i döngü yaratmasın.
-    refreshing = (refresh
-      ? axios.post<{ access_token: string; refresh_token: string }>(`${BASE}/api/v1/auth/refresh`, { refresh_token: refresh })
-      : Promise.reject(new Error('refresh token yok'))
-    )
+    // Interceptor'sız çıplak axios: refresh'in kendi 401'i döngü yaratmasın. Refresh token cookie'dedir.
+    const body = legacyBody ? { refresh_token: legacyBody } : {}
+    legacyBody = null
+    refreshing = axios.post<{ access_token: string }>(`${BASE}/api/v1/auth/refresh`, body)
       .then(({ data }) => {
-        localStorage.setItem('dlp_token', data.access_token)
-        localStorage.setItem('dlp_refresh', data.refresh_token)
+        accessToken = data.access_token
         return data.access_token
       })
       .finally(() => { refreshing = null })
   }
   return refreshing
+}
+
+// Sayfa açılışında bellekteki token yoksa refresh cookie'siyle oturumu geri kurar (başarısızsa false).
+export async function restoreSession(): Promise<boolean> {
+  if (accessToken) return true
+  try {
+    await refreshAccessToken()
+    return true
+  } catch {
+    return false
+  }
 }
 
 api.interceptors.response.use(
@@ -74,7 +96,7 @@ export interface Agent {
   hardware_id: string
   os_version: string
   agent_version: string
-  status: 'active' | 'inactive' | 'blocked' | 'revoked'
+  status: 'active' | 'inactive' | 'blocked' | 'revoked' | 'pending_approval' | 'enrolled'
   group_id: number | null
   group?: AgentGroup | null
   last_seen: string
@@ -162,6 +184,7 @@ export interface User {
   email: string
   role: 'admin' | 'analyst' | 'viewer'
   active: boolean
+  mfa_enabled?: boolean
   created_at: string
 }
 
@@ -208,19 +231,38 @@ export interface ComplianceReport {
   iso27001: Record<string, string>
 }
 
+// Giriş yanıtı: ya token çifti ya da MFA adımı (mfa_required + mfa_ticket).
+export interface LoginResult {
+  access_token?: string
+  role?: string
+  auth_method?: string
+  mfa_required?: boolean
+  mfa_ticket?: string
+  mfa_setup_required?: boolean
+  recovery_codes?: string[]
+}
+
+// Access token'ı belleğe alır (refresh cookie'yi sunucu kurar); giriş, MFA, parola/MFA değişikliği sonrası.
+export function storeSession(d: LoginResult) {
+  if (d.access_token) accessToken = d.access_token
+  if (d.role) localStorage.setItem('dlp_role', d.role)
+}
+
 export const authAPI = {
+  mfa: (ticket: string, code: string) => api.post<LoginResult>('/api/v1/auth/mfa', { ticket, code }),
   
   
   login: async (username: string, password: string) => {
     const { encryptCredentials } = await import('./crypto')
     const enc = await encryptCredentials(username, password)
     const body = enc ? { enc } : { username, password }
-    return api.post<{ access_token: string; refresh_token: string; role: string; auth_method: string }>(
+    return api.post<LoginResult>(
       '/api/v1/auth/login', body)
   },
   // Sunucuda access+refresh jti'lerini iptal eder; hata olsa da çıkış yerelde yapılır.
-  logout: () =>
-    api.post('/api/v1/auth/logout', { refresh_token: localStorage.getItem('dlp_refresh') ?? '' }),
+  logout: () => api.post('/api/v1/auth/logout'),
+  // SSE için 30 sn geçerli tek kullanımlık bilet (access token URL'ye konmaz).
+  streamTicket: () => api.post<{ ticket: string }>('/api/v1/events/stream-ticket'),
 }
 
 export const agentsAPI = {
@@ -238,6 +280,8 @@ export const agentsAPI = {
   reportHealth: (id: string) => api.post(`/api/v1/agents/${id}/report-health`),
   restartAll: () => api.post<{ command_id: string; connected_count: number; delivered_count: number }>('/api/v1/agents/restart-all'),
   getHealth: (id: string) => api.get(`/api/v1/agents/${id}/health`),
+  // Aynı hardware_id başka sertifikayla gelen kaydı onayla
+  approve:  (id: string) => api.post<{ status: string; agent_id: string }>(`/api/v1/agents/${id}/approve`),
   // Sertifika iptal (CRL)
   revoke:   (id: string, reason: string) => api.post<{ status: string; serial: string }>(`/api/v1/agents/${id}/revoke`, { reason }),
   unrevoke: (id: string) => api.post<{ status: string }>(`/api/v1/agents/${id}/unrevoke`),
@@ -548,10 +592,18 @@ export interface MeResponse {
   username: string
   role: string
   screens: string[]
+  mfa_enabled?: boolean
+  auth_source?: string
+  mfa_setup_required?: boolean
 }
 
 export const meAPI = {
   get: () => api.get<MeResponse>('/api/v1/me'),
+  mfaSetup: () => api.post<{ secret: string; uri: string }>('/api/v1/me/mfa/setup'),
+  mfaEnable: (code: string) => api.post<LoginResult>('/api/v1/me/mfa/enable', { code }),
+  mfaDisable: (password: string, code: string) => api.post<LoginResult>('/api/v1/me/mfa/disable', { password, code }),
+  changePassword: (old_password: string, new_password: string) =>
+    api.post<LoginResult>('/api/v1/me/password', { old_password, new_password }),
 }
 
 export interface RBACRole {
@@ -579,7 +631,7 @@ export const rbacAPI = {
 
 export const kerberosAPI = {
   
-  login: () => api.get<{ access_token: string; refresh_token: string; role: string; auth_method: string }>(
+  login: () => api.get<LoginResult>(
     '/api/v1/auth/kerberos', { withCredentials: true }),
   status: () => api.get<{ keytab_loaded: boolean; ready: boolean; source: string }>('/api/v1/auth/kerberos/status'),
   uploadKeytab: (keytabB64: string) =>
@@ -620,6 +672,7 @@ export const usersAPI = {
   update: (id: string, data: Partial<User & { password: string }>) =>
     api.patch<User>(`/api/v1/users/${id}`, data),
   delete: (id: string) => api.delete(`/api/v1/users/${id}`),
+  mfaReset: (id: string) => api.post(`/api/v1/users/${id}/mfa/reset`),
 }
 
 export const settingsAPI = {

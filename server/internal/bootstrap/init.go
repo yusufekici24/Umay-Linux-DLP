@@ -114,36 +114,28 @@ func ensureAdmin(db *gorm.DB) error {
 	return nil
 }
 
+// ensureMassEnrollmentToken eski düz metin token kayıtlarını özete çevirir ve
+// düz metin kopyalarını siler. Artık açılışta token üretilmez: paket indirilirken
+// (api/agent_package.go) kısa ömürlü toplu token oluşturulur.
 func ensureMassEnrollmentToken(db *gorm.DB) error {
-	var s models.AppSetting
-	err := db.Where("key = ?", "mass_enrollment_token").First(&s).Error
-	if err == nil && s.Value != "" {
-		return nil
+	// Eski toplu token süresiz/sınırsızdı ve düz metin dağıtılmış olabilir:
+	// 30 gün / 100 kullanıma indirilir (eski paketler bir süre daha çalışır).
+	if err := db.Exec(`UPDATE enrollment_tokens
+		SET max_uses = ?, expires_at = LEAST(expires_at, ?)
+		WHERE hashed = false AND description LIKE ? AND (max_uses < 0 OR max_uses > ? OR expires_at > ?)`,
+		models.MassEnrollMaxUses, time.Now().UTC().Add(models.MassEnrollTTL),
+		models.MassEnrollDescription+"%", models.MassEnrollMaxUses, time.Now().UTC().Add(models.MassEnrollTTL)).Error; err != nil {
+		return fmt.Errorf("eski toplu token sınırlandırılamadı: %w", err)
 	}
-
-	token, err := randomHex(32)
-	if err != nil {
-		return err
+	// Düz metin → SHA-256 (hex); tek ifade, tekrar çalıştırması zararsız.
+	if err := db.Exec(`UPDATE enrollment_tokens
+		SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex'), hashed = true
+		WHERE hashed = false`).Error; err != nil {
+		return fmt.Errorf("enrollment token özet göçü başarısız: %w", err)
 	}
-
-	et := models.EnrollmentToken{
-		Token:       token,
-		Description: "mass-enrollment (otomatik üretildi)",
-		MaxUses:     -1,
-		ExpiresAt:   time.Now().UTC().Add(10 * 365 * 24 * time.Hour),
-		CreatedBy:   "system",
+	if err := db.Where("key = ?", "mass_enrollment_token").Delete(&models.AppSetting{}).Error; err != nil {
+		return fmt.Errorf("düz metin toplu token ayarı silinemedi: %w", err)
 	}
-	if err := db.Create(&et).Error; err != nil {
-		return fmt.Errorf("mass enrollment token DB'e yazılamadı: %w", err)
-	}
-
-	setting := models.AppSetting{Key: "mass_enrollment_token", Value: token}
-	if createErr := db.Create(&setting).Error; createErr != nil {
-
-		db.Model(&models.AppSetting{}).Where("key = ?", "mass_enrollment_token").Update("value", token)
-	}
-
-	log.Info().Msg("mass enrollment token oluşturuldu")
 	return nil
 }
 
@@ -205,6 +197,8 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "agent_log_buffer_mb", Value: "1024"},
 		{Key: "agent_heartbeat_interval_sec", Value: "60"},
 		{Key: "session_timeout_min", Value: "60"},
+		{Key: "password_min_length", Value: "12"},
+		{Key: "mfa_required_for_admin", Value: "false"},
 		{Key: "max_events_per_page", Value: "100"},
 		{Key: "alert_retention_days", Value: "365"},
 		{Key: "event_retention_days", Value: "365"},
@@ -216,6 +210,7 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "scheduled_report_recipients", Value: ""},
 
 		{Key: "data_masking_enabled", Value: "true"},
+		{Key: "usb_control", Value: `{"mode":"off","allowlist":[]}`},
 		{Key: "server_external_ip", Value: ""},
 		{Key: "server_agent_port", Value: "8443"},
 		{Key: "server_admin_port", Value: "9443"},
@@ -249,7 +244,7 @@ func ensureDefaultSettings(db *gorm.DB) error {
 		{Key: "webhook_enabled", Value: "false"},
 		{Key: "webhook_url", Value: ""},
 		{Key: "webhook_method", Value: "POST"},
-		{Key: "webhook_headers", Value: ""},
+		{Key: "webhook_headers", Value: "", Encrypted: true},
 
 		{Key: "alert_email_subject_template", Value: ""},
 		{Key: "alert_email_body_template", Value: ""},

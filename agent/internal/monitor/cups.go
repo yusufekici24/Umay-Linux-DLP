@@ -2,7 +2,9 @@ package monitor
 
 import (
 	"bufio"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,6 +32,10 @@ type CUPSMonitor struct {
 	ocr      *OCRScanner
 	stopCh   chan struct{}
 
+	// runCmd CUPS iptal komutunu çalıştırır (testte sahte).
+	runCmd  func(name string, args ...string) error
+	handled map[string]bool // iptal denenmiş spool dosyaları
+
 	pageLogOffset   int64
 	accessLogOffset int64
 }
@@ -39,7 +45,40 @@ func NewCUPSMonitor(eng *policy.Engine, rep *reporter.Reporter) *CUPSMonitor {
 		engine:   eng,
 		reporter: rep,
 		stopCh:   make(chan struct{}),
+		runCmd:   runCupsCmd,
+		handled:  map[string]bool{},
 	}
+}
+
+func runCupsCmd(name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Run()
+}
+
+// spoolJobID "c00042" → "42" (CUPS kontrol dosyası adı: c + 5 haneli iş no).
+func spoolJobID(name string) string {
+	id := strings.TrimLeft(strings.TrimPrefix(name, "c"), "0")
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return ""
+	}
+	return id
+}
+
+// cancelJob block kuralına takılan işi `cancel <id>` ile iptal eder. Yarış:
+// iş spool'a düştükten ve 5 sn'lik taramadan önce yazıcıya gitmiş olabilir.
+func (m *CUPSMonitor) cancelJob(jobID string, details map[string]string) {
+	if jobID == "" {
+		return
+	}
+	details["job_id"] = jobID
+	if err := m.runCmd("cancel", jobID); err != nil {
+		details["block_result"], details["block_error"] = "failed", err.Error()
+		log.Error().Err(err).Str("job", jobID).Msg("yazdırma işi iptal edilemedi")
+		return
+	}
+	details["block_result"] = "cancelled"
+	log.Warn().Str("job", jobID).Msg("yazdırma işi politika gereği iptal edildi")
 }
 
 func NewCUPSMonitorWithOCR(eng *policy.Engine, rep *reporter.Reporter, ocr *OCRScanner) *CUPSMonitor {
@@ -48,6 +87,8 @@ func NewCUPSMonitorWithOCR(eng *policy.Engine, rep *reporter.Reporter, ocr *OCRS
 		reporter: rep,
 		ocr:      ocr,
 		stopCh:   make(chan struct{}),
+		runCmd:   runCupsCmd,
+		handled:  map[string]bool{},
 	}
 }
 
@@ -210,6 +251,10 @@ func (m *CUPSMonitor) analyzeSpoolControl(path string) {
 			return
 		}
 		enrichPolicyDetails(details, rule, action)
+		if action == apitypes.ActionBlock && !m.handled[path] {
+			m.handled[path] = true
+			m.cancelJob(spoolJobID(filepath.Base(path)), details)
+		}
 		notifyIfNeeded(action, rule, details)
 		m.reporter.Send(apitypes.Event{
 			Type:      "print_sensitive",

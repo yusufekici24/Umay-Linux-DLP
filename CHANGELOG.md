@@ -17,6 +17,143 @@ binary'ye gömülür ve `.deb` paket sürümüne yansır.
 
 ---
 
+## [1.3.0] — 2026-11-24
+
+Faz 2 sıkılaştırma sürümü (gerçek önleme, imzalı kontrol kanalı, oturum, yedekleme).
+
+### Güvenlik
+
+- **İmzalı kontrol kanalı (O12).** Sunucu ayrı bir Ed25519 kontrol anahtarıyla
+  (`/var/lib/dlp-server/control_sign.key`) politika zarfını ve tüm ajan
+  komutlarını (hedef `agent_id` + zaman damgalı) imzalar; ajan anahtarı ilk
+  kayıtta sabitler (TOFU) ve imzasız/yanlış imzalı/başka ajana ait içeriği
+  uygulamaz. Politika sürümü ajanda monoton ve kalıcı (eski politikayla geri
+  alma reddedilir); komut replay listesi diske kalıcı. Opsiyonel yerel taban
+  (`policy.min_rules`, `policy.baseline_file`): kuralları boşaltan politikaya
+  karşı.
+- **Güvenli güncelleme (O11).** Ajan doğrulanmış binary'yi yalnızca hazırlar;
+  root yetkili ayrı `dlp-agent-updater` (systemd path + oneshot) imzayı ve
+  sürümü yeniden doğrular, **sürüm düşürmeyi reddeder**, atomik yerleştirir,
+  60 sn sağlık kontrolü başarısızsa geri alır. Panel uzaktan güncellemesi artık
+  `ProtectSystem=strict` altında çalışıyor.
+- **Panel oturumu (O16).** Refresh token yalnızca `HttpOnly; Secure;
+  SameSite=Strict` cookie'de; access token yalnızca bellekte (localStorage'da
+  token yok). Cookie'li uçlarda `Origin`/`Sec-Fetch-Site` kontrolü. Canlı akış
+  30 sn'lik tek kullanımlık biletle açılıyor (`?access_token=` kaldırıldı);
+  logout/pasifleştirmede açık akış kapanıyor.
+- **Audit bütünlüğü.** `audit_logs` SHA-256 hash zinciri (advisory lock ile
+  sıralı), `GET /api/v1/audit/verify` ilk kırık kaydı raporlar
+  (`docs/OTURUM-VE-AUDIT.md`).
+- **OpenSearch güvenliği.** `install-server.sh --opensearch-secure`: güvenlik
+  eklentisi açık, TLS (ara CA), yalnızca olay indekslerine yetkili `dlp_server`
+  kullanıcısı.
+
+### Eklendi
+
+- **USB aygıt denetimi.** Ayarlar → Özellikler: `off | audit |
+  block_unlisted | readonly_unlisted` + `vid:pid[:serial]` izin listesi;
+  listede olmayan aygıt sysfs `authorized=0` ile bağlanmaz ya da salt okunur
+  yapılır.
+- **USB yazma engeli (fanotify).** `usb_write=block` iken çıkarılabilir
+  medyaya yazma amaçlı açmalar yazılmadan önce reddedilir (içerikten bağımsız;
+  içerik tabanlı yazma-öncesi engelleme fanotify ile mümkün değildir).
+  Zaman aşımı/çözülemeyen açma için `fanotify_fail: open|closed`.
+- **Yazıcı.** `block` kuralı eşleşen CUPS işi iptal ediliyor (`cancel`;
+  ajan `lpadmin` grubuna ekleniyor).
+- **Yedekleme ve felaket kurtarma (O23).** `dlp-backup.sh` (pg_dump + config +
+  veri dizini, age ya da openssl ile şifreli, SHA-256, saklama süresi),
+  `dlp-restore.sh`, `dlp-backup.timer` (opt-in: `install-server.sh --backup`),
+  `docs/FELAKET-KURTARMA.md`. Kök CA anahtarı varsayılan olarak yedeğe girmez.
+
+### Opus doğrulamasında düzeltilenler
+
+- Ajan unit'inde `~@privileged` fanotify çağrılarını da engelliyordu (USB yazma
+  engeli sahada kurulamazdı); `fanotify_init`/`fanotify_mark` geri açıldı.
+- İmzalı politika zarfı ≤1.2.x ajanlara gitseydi boş kural setiyle
+  körleşirlerdi; zarf artık `?signed=1` ile isteniyor, eski ajanlar geçiş
+  süresince düz biçim alıyor (yeni ajan imzasızı yine reddeder).
+
+### Yükseltme notları
+
+- **Önce sunucuyu, sonra ajanları güncelleyin.** 1.3.0 ajan imzasız politika
+  kabul etmez; 1.3.0 sunucu eski ajanlara geçiş için düz biçim verir (logda
+  uyarı). Eski ajanlar uzaktan güncellenemez (O11 öncesi), `.deb` ile kurun.
+- `control_sign.key` yedeklenmeli; kaybolursa ajanlar yeniden enroll gerekir.
+- Panel artık yalnızca HTTPS ile çalışır (Secure cookie); kullanıcılar bir kez
+  yeniden giriş yapabilir.
+- USB denetimi ve yazma engeli varsayılan kapalı (`off`).
+
+---
+
+## [1.2.0] — 2026-11-24
+
+Faz 1 sıkılaştırma sürümü (denetim yol haritası: doğruluk ve dayanıklılık).
+
+### Güvenlik
+
+- **Hesap güvenliği (O22).** TOTP MFA (RFC 6238; kurulum/kapatma profil
+  sayfasında, 10 tek kullanımlık kurtarma kodu, admin sıfırlaması,
+  `mfa_required_for_admin`). Kullanıcı adı bazlı hesap kilidi (10 hata → 15 dk).
+  Parola politikası: en az 12 karakter (`password_min_length`), 3 karakter sınıfı,
+  kullanıcı adını içeremez; `POST /api/v1/me/password`. `session_timeout_min`
+  artık hareketsizlik zaman aşımı; oturumun mutlak ömrü 12 saat. Parola
+  değişikliği / MFA sıfırlama / pasifleştirme o kullanıcının tüm token'larını
+  geçersiz kılar (`tokens_valid_after`). Başarısız girişler audit'e yazılır.
+- **Kayıt ve PKI (O3, O4, K8).** Kayıt token'ları DB'de yalnızca SHA-256 özeti;
+  kullanım sayısı + lisans sınırı tek transaction'da (sınır yarışla aşılamaz).
+  Toplu token her ajan paketi indirmesinde yeniden üretilir (30 gün, 100 kullanım);
+  "yenile" eski token'ları iptal eder. İptal edilmiş makine yeniden kayıtla
+  aktifleşmez; aynı `hardware_id` başka sertifikayla gelirse admin onayı bekler
+  (`POST /api/v1/agents/{id}/approve`, panelde "Onay Bekliyor"). Kurulum kök CA +
+  ara CA (2 yıl, `pathlen:0`) üretir; servis yalnızca ara CA anahtarını kullanır,
+  kök anahtar `root:root 0600` ve config dışında.
+- **Yerel IPC (O7, O10).** Bildirim/gerekçe dosyaları kaldırıldı; ajan
+  `/run/dlp-agent/ipc.sock` üzerinden `SO_PEERCRED` ile yalnızca ilgili kullanıcıya
+  gönderir, gerekçe yanıtını yalnızca isteğin sahibi verebilir. Pano okuma
+  kullanıcı oturumundaki daemon'a taşındı (eski root döngüsü çalışmıyordu).
+- **Bildirim (O17).** E-posta başlıklarında CR/LF ve kontrol karakterleri
+  temizleniyor, Konu RFC 2047 ile kodlanıyor, alıcılar doğrulanıyor; syslog
+  mesajı tek satır.
+- **Sırlar (O21).** `webhook_headers` at-rest şifreli ve API'de maskeli.
+- **Komut satırı maskeleme (O13).** `-pSECRET`, `--password=`, `curl -u`,
+  URL içi parola, `Authorization` başlıkları, `*_TOKEN=` vb. maskeleniyor.
+- **Veritabanı (O18).** Uzak DB için varsayılan `sslmode=verify-full`
+  (`DB_SSLROOTCERT`); DSN değerleri tırnaklı. AutoMigrate advisory lock altında
+  + sıralı kod içi migration altyapısı (`docs/VERITABANI-MIGRATION.md`).
+- **Sunucu servisi (O19).** systemd sertleştirmesi (ProtectSystem=strict,
+  SystemCallFilter, boş CapabilityBoundingSet …); `ADMIN_LISTEN`/`AGENT_LISTEN`;
+  `install-server.sh --firewall` (ufw); `prerm`/`postrm` (veri silinmez).
+- **Release (O20).** `make release-artifacts`: `SHA256SUMS` + Ed25519 imza +
+  CycloneDX SBOM (`tools/sbom`).
+
+### Düzeltildi
+
+- **Tespit (K10, O9).** `.bak/.old/.tmp/.cache` uzantıları artık taranıyor;
+  çıkarılabilir medyada uzantı hariç tutması yok; snap/flatpak indirme klasörleri
+  taranıyor; tarayıcı indirmesi rename sonrası taranıyor. Akışlı metin tarama
+  (128 KB sınırı kalktı), PDF FlateDecode, zip/tar/gz (bomba korumalı), UTF-16,
+  içerik değişince yeniden tarama. Taranamayan dosyalar `scan_status:
+  unscannable` + neden ile raporlanıyor.
+- **Olay hattı (O14).** Redis yazma hatasında olay processing listesinde kalıyor
+  (sessiz kayıp yok). Alarm kuyruğu `BLMOVE` + yeniden deneme (üstel, 5 deneme)
+  + dead-letter; yeni metrikler.
+- **Dürüstlük (K11).** `docs/KANAL-DAVRANIS-MATRISI.md`; dokümanlar, panel
+  metinleri ve ajan bildirimi "engellendi" iddiasını yalnızca gerçekten
+  uygulanan yerde kullanıyor.
+- `writeAudit` hataları loglanıyor; kararsız lisans testi düzeltildi.
+
+### Yükseltme notları
+
+- Aynı makineye yeni sertifikayla yeniden kurulan ajan admin onayı bekler.
+- Eski toplu kayıt token'ı 30 gün / 100 kullanımla sınırlanır; yeni kurulumlar
+  için paneldan ajan paketini yeniden indirin.
+- `webhook_headers` panelde maskeli görünür; değiştirmek için yeniden yazın.
+- Uzak PostgreSQL kullanıyorsanız `DB_SSLROOTCERT` verin ya da `DB_SSLMODE`'u
+  açıkça ayarlayın.
+- Yeni parola kuralı yalnızca yeni/değişen parolalara uygulanır.
+
+---
+
 ## [1.1.2] — 2026-11-24
 
 Faz 0 güvenlik sürümü: 2026-11-24 denetimindeki (`docs/GUVENLIK-DENETIMI-2026-11-24.md`)

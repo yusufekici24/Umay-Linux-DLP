@@ -159,6 +159,7 @@ var SecretSettingKeys = map[string]bool{
 	"ldap_bind_password":  true,
 	"kerberos_keytab_b64": true,
 	"webhook_token":       true,
+	"webhook_headers":     true, // genelde Authorization token'ı içerir
 }
 
 // IsSecretKey verilen ayar anahtarının şifrelenmesi gerekip gerekmediğini söyler.

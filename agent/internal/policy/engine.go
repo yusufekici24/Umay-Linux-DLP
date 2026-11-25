@@ -102,6 +102,18 @@ func (e *Engine) IsExcluded(path, content string) bool {
 	return false
 }
 
+// USBControl güncel USB denetim ayarının kopyasını döndürür (yoksa mode "off").
+func (e *Engine) USBControl() apitypes.USBControl {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.policy.USBControl == nil {
+		return apitypes.USBControl{Mode: apitypes.USBModeOff}
+	}
+	c := *e.policy.USBControl
+	c.Allowlist = append([]apitypes.USBAllowEntry(nil), c.Allowlist...)
+	return c
+}
+
 func (e *Engine) Version() int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/linuxdlp/server/internal/auth"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/ws"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +28,9 @@ type agentPolicy struct {
 	// böylece yeniden başlatmada güncel ayarı sunucudan öğrenir. Sunucuya
 	// ulaşılamazsa ajan son bilinen (diske yazılmış) ayarı kullanır.
 	FeatureFlags map[string]bool `json:"feature_flags,omitempty"`
+
+	// USBControl USB aygıt denetimi (usb_control ayarı, doğrulanmış JSON).
+	USBControl json.RawMessage `json:"usb_control,omitempty"`
 
 	// Fingerprints korunan doküman parmak izleri. Boş liste de gönderilir
 	// (tümü silindiyse ajan yerel veritabanını temizlemeli) — bu yüzden
@@ -230,11 +235,55 @@ func (h *PolicyHandler) GetActive(w http.ResponseWriter, r *http.Request) {
 
 	merged.MaskSensitiveData = h.getBoolSetting("data_masking_enabled", true)
 	merged.FeatureFlags = featureFlagsFromSettings(h.db)
+	var usbSetting models.AppSetting
+	if err := h.db.Where("key = ?", "usb_control").First(&usbSetting).Error; err == nil &&
+		validateUSBControl(usbSetting.Value) == nil {
+		merged.USBControl = json.RawMessage(usbSetting.Value)
+	}
 	merged.Fingerprints = fingerprintEntriesForAgents(h.db)
 	if merged.Fingerprints == nil {
 		merged.Fingerprints = []map[string]any{}
 	}
-	writeJSON(w, http.StatusOK, merged)
+	// Geçiş: 1.3.0+ ajan imzalı zarfı ?signed=1 ile ister ve imzasız yanıtı REDDEDER
+	// (format seçimi bu yüzden güvenliği düşürmez). <=1.2.x ajanlar zarfı politika
+	// sanıp boş kural setiyle körleşeceği için onlara eski düz biçim verilir.
+	// shortcut: eski biçim filo 1.3'e geçince (1.4.0'da) kaldırılmalı.
+	if r.URL.Query().Get("signed") != "1" {
+		log.Warn().Str("agent_id", agentID).Msg("eski ajan imzasız (eski biçim) politika aldı; ajanı 1.3.0+'a güncelleyin")
+		writeJSON(w, http.StatusOK, merged)
+		return
+	}
+	writeJSON(w, http.StatusOK, signPolicyEnvelope(agentID, merged, time.Now().UTC()))
+}
+
+// policyEnvelope imzalı politika zarfı (O12). Payload bayt-tam taşınır (base64)
+// ki imza yeniden-serileştirme farklarından etkilenmesin. version zarf sürümüdür
+// ve KESİNLİKLE monoton artan (üretim anının mikrosaniyesi): politika satırı
+// silindiğinde/kapsam değiştiğinde birleşik Version düşebildiği için ajan onu
+// geri-alma (rollback) kontrolünde kullanamaz.
+type policyEnvelope struct {
+	Payload   string    `json:"payload"`
+	AgentID   string    `json:"agent_id"`
+	Version   int64     `json:"version"`
+	IssuedAt  time.Time `json:"issued_at"`
+	Signature string    `json:"signature"`
+	PublicKey string    `json:"public_key"`
+}
+
+func signPolicyEnvelope(agentID string, p agentPolicy, now time.Time) any {
+	if controlSigner == nil {
+		return p // yalnızca testler; ajan imzasız politikayı reddeder
+	}
+	payload, _ := json.Marshal(p)
+	version := now.UnixMicro()
+	return policyEnvelope{
+		Payload:   base64.StdEncoding.EncodeToString(payload),
+		AgentID:   agentID,
+		Version:   version,
+		IssuedAt:  now,
+		Signature: controlSigner.SignPolicy(agentID, version, now, payload),
+		PublicKey: controlSigner.PublicKeyB64(),
+	}
 }
 
 func (h *PolicyHandler) getBoolSetting(key string, def bool) bool {

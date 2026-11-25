@@ -24,7 +24,7 @@ const ACTIONS: { key: PolicyRule['action']; label: string; desc: string; cls: st
   { key: 'log',    label: 'Kaydet',  desc: 'Sessizce kayıt tut',          cls: 'data-[on=true]:border-gray-400 data-[on=true]:bg-gray-500/15 data-[on=true]:text-gray-200' },
   { key: 'notify', label: 'Bildir',  desc: 'Kullanıcıya uyarı göster',    cls: 'data-[on=true]:border-blue-500 data-[on=true]:bg-blue-500/15 data-[on=true]:text-blue-300' },
   { key: 'alert',  label: 'Alarm',   desc: 'Yöneticiye alarm üret',       cls: 'data-[on=true]:border-amber-500 data-[on=true]:bg-amber-500/15 data-[on=true]:text-amber-300' },
-  { key: 'block',  label: 'Engelle', desc: 'Karantinaya al + alarm',      cls: 'data-[on=true]:border-red-500 data-[on=true]:bg-red-500/15 data-[on=true]:text-red-300' },
+  { key: 'block',  label: 'Karantina', desc: 'Dosyada: yazıldıktan sonra karantina; diğer kanallarda yalnızca kayıt/alarm', cls: 'data-[on=true]:border-red-500 data-[on=true]:bg-red-500/15 data-[on=true]:text-red-300' },
 ]
 
 const BLOCK_MENU: { type: BlockType; label: string; icon: typeof Hash; desc: string }[] = [

@@ -278,7 +278,7 @@ ajanlara iletilir.
 | `log` | Olay yalnızca kayda geçer. |
 | `alert` | Olay + panelde alarm üretilir. |
 | `notify` | Kullanıcıya masaüstü bildirimi gösterilir. |
-| `block` | İşlem engellenir; dosya kurallarında dosya **karantinaya** alınır. |
+| `block` | Dosya olaylarında dosya yazıldıktan **sonra** karantinaya alınır; diğer kanallarda (ağ, pano, yazıcı, süreç, e-posta, OCR, USB cihazı) işlem ENGELLENMEZ, yalnızca kritik olay olarak raporlanır. Ayrıntı: [Kanal Davranış Matrisi](KANAL-DAVRANIS-MATRISI.md). |
 | `justify` | Kullanıcıdan gerekçe istenir (90 sn); yanıt olayla birlikte kaydedilir. |
 
 ### 7.3 Hazır hassas veri tipleri
@@ -327,7 +327,7 @@ Triyaj geçmişi denetim amacıyla saklanır.
 
 Kural eylemi `notify`/`block`/`justify` olduğunda uç noktadaki kullanıcıya
 resmî Türkçe masaüstü bildirimi gösterilir (ör. *"T.C. Kimlik No içeren
-dosya aktarımı engellendi ve karantinaya alındı"*).
+dosya karantinaya alındı"*; dosya dışı kanallarda bildirim yalnızca tespiti bildirir, işlemi durdurmaz).
 
 ---
 

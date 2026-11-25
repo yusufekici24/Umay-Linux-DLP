@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jcmturner/goidentity/v6"
@@ -31,10 +34,18 @@ type AuthHandler struct {
 	jwtMgr *auth.JWTManager
 	redis  *cache.Client
 	kerb   *kerb.Provider
+	// limiter kullanıcı adı başına başarısız deneme sayacı (IP kilidine ek).
+	limiter *auth.UserLimiter
 }
 
 func NewAuthHandler(db *gorm.DB, jwtMgr *auth.JWTManager, redis *cache.Client) *AuthHandler {
-	return &AuthHandler{db: db, jwtMgr: jwtMgr, redis: redis}
+	h := &AuthHandler{db: db, jwtMgr: jwtMgr, redis: redis}
+	if redis != nil { // nil *cache.Client'ı arayüze koymak nil-olmayan arayüz üretir
+		h.limiter = auth.NewUserLimiter(redis)
+	} else {
+		h.limiter = auth.NewUserLimiter(nil)
+	}
+	return h
 }
 
 func (h *AuthHandler) WithKerberos(p *kerb.Provider) *AuthHandler {
@@ -59,11 +70,56 @@ func (h *AuthHandler) PublicKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type loginResponse struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Role         string    `json:"role"`
-	AuthMethod   string    `json:"auth_method"`
+	// Refresh token JSON'da dönmez; yalnızca HttpOnly cookie'dedir (O16).
+	AccessToken string    `json:"access_token,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+	Role        string    `json:"role,omitempty"`
+	AuthMethod  string    `json:"auth_method,omitempty"`
+	// MFA: parola doğru, kod bekleniyor (token yok; /auth/mfa ile tamamlanır).
+	MFARequired bool   `json:"mfa_required,omitempty"`
+	MFATicket   string `json:"mfa_ticket,omitempty"`
+	// MFASetupRequired: admin için MFA zorunlu; token yalnızca kurulum uçlarını açar.
+	MFASetupRequired bool `json:"mfa_setup_required,omitempty"`
+	// RecoveryCodes yalnızca MFA etkinleştirme yanıtında, bir kez gösterilir.
+	RecoveryCodes []string `json:"recovery_codes,omitempty"`
+}
+
+// refreshCookieName/Path: refresh token yalnızca auth uçlarına gönderilir (HttpOnly: JS okuyamaz).
+const (
+	refreshCookieName = "dlp_refresh"
+	refreshCookiePath = "/api/v1/auth"
+)
+
+// refreshCookie maxAge<=0 ise çerezi siler. Strict+Path kısıtı ve Origin kontrolü (auth.RequireSameOrigin) CSRF'e karşıdır.
+func refreshCookie(token string, maxAge time.Duration) *http.Cookie {
+	c := &http.Cookie{Name: refreshCookieName, Value: token, Path: refreshCookiePath,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: int(maxAge.Seconds())}
+	if maxAge <= 0 {
+		c.Value, c.MaxAge = "", -1
+	}
+	return c
+}
+
+// refreshTokenFrom cookie'den okur; geçiş için (bir sürüm, 1.3'te kaldırılacak) gövdedeki
+// refresh_token da kabul edilir — eski web istemcisi açık oturumları kopmasın.
+func refreshTokenFrom(w http.ResponseWriter, r *http.Request) string {
+	if c, err := r.Cookie(refreshCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
+	return req.RefreshToken
+}
+
+// auditLoginFailure başarısız girişi yazar (parola ASLA yazılmaz); reason: parola|kilit|mfa.
+func (h *AuthHandler) auditLoginFailure(username, userID, ip, reason string) {
+	if userID == "" {
+		userID = "-"
+	}
+	writeAudit(h.db, "anonymous", userID, "auth.login_failed", "session", "", ip,
+		fmt.Sprintf("başarısız giriş: kullanıcı=%q neden=%s", username, reason))
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +166,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Kilitli hesap: doğru parola da reddedilir, yanıt hatalı parolayla aynıdır
+	// (numaralandırma yok). bcrypt'i yine çalıştırıp zamanlama farkını azaltır.
+	if h.limiter.Locked(r.Context(), req.Username) {
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$dummydummydummydummydummyd"), []byte(req.Password))
+		h.auditLoginFailure(req.Username, "", ip, "kilit")
+		writeError(w, http.StatusUnauthorized, "hatalı kullanıcı adı veya şifre")
+		return
+	}
+
 	var user models.AdminUser
 	var local *models.AdminUser
 	switch err := h.db.Where("username = ?", req.Username).First(&user).Error; {
@@ -132,16 +197,41 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		auth.RecordLoginFailure(r.Context(), h.redis, ip)
+		h.limiter.Fail(r.Context(), req.Username)
+		id := ""
+		if local != nil {
+			id = local.ID
+		}
+		h.auditLoginFailure(req.Username, id, ip, "parola")
 		log.Warn().Str("username", req.Username).Str("ip", ip).Msg("başarısız giriş denemesi")
 		writeError(w, http.StatusUnauthorized, "hatalı kullanıcı adı veya şifre")
 		return
 	}
-	auth.ClearLoginFailures(r.Context(), h.redis, ip)
 	method := "local"
 	if local.AuthSource == models.AuthSourceLDAP {
 		method = "ldap"
 	}
-	h.issueToken(w, r, local, method)
+	if h.primaryDone(w, r, local, method) {
+		h.limiter.Clear(r.Context(), req.Username)
+		auth.ClearLoginFailures(r.Context(), h.redis, ip)
+	}
+}
+
+// primaryDone parola/SSO adımı geçildikten sonra çağrılır: MFA etkinse token yerine
+// 5 dk'lık bilet döner (true dönmez: sayaçlar MFA tamamlanınca sıfırlanır), değilse
+// token verir ve true döner.
+func (h *AuthHandler) primaryDone(w http.ResponseWriter, r *http.Request, u *models.AdminUser, method string) bool {
+	if !u.MFAEnabled {
+		h.issueToken(w, r, u, method, time.Now().UTC(), nil)
+		return true
+	}
+	t, err := h.jwtMgr.GenerateMFATicket(u.ID, method)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "token üretilemedi")
+		return false
+	}
+	writeJSON(w, http.StatusOK, loginResponse{MFARequired: true, MFATicket: t})
+	return false
 }
 
 // checkLogin parola/LDAP kararını verir. Yerel hesapta yanlış parola ASLA LDAP'a
@@ -208,44 +298,47 @@ func (h *AuthHandler) ldapAccount(lu *dlpldap.LDAPUser) *models.AdminUser {
 	return &user
 }
 
-func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *models.AdminUser, method string) {
+// sessionIdle session_timeout_min ayarı (dk) hareketsizlik süresidir = refresh token ömrü.
+func (h *AuthHandler) sessionIdle() time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(appSetting(h.db, "session_timeout_min")))
+	if err != nil {
+		n = 60
+	}
+	return time.Duration(min(max(n, 5), 1440)) * time.Minute
+}
+
+// issueToken oturum açar. authTime ilk giriş anıdır (refresh'te korunur, mutlak ömür buradan sayılır).
+func (h *AuthHandler) issueToken(w http.ResponseWriter, r *http.Request, user *models.AdminUser, method string, authTime time.Time, recovery []string) {
 	now := time.Now().UTC()
-	h.db.Model(user).Update("last_login", now)
-
-	accessToken, err := h.jwtMgr.GenerateAccessToken(user.ID, "admin", user.Role)
+	setup := h.mfaSetupNeeded(user)
+	accessToken, refreshToken, exp, err := h.jwtMgr.IssueSession(user.ID, user.Role, authTime, h.sessionIdle(), setup)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "token üretilemedi")
+		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
 		return
 	}
-	refreshToken, err := h.jwtMgr.GenerateRefreshToken(user.ID, "admin")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "token üretilemedi")
-		return
+	if method != "refresh" {
+		h.db.Model(user).Update("last_login", now)
+		log.Info().Str("username", user.Username).Str("method", method).Str("ip", extractIP(r)).Msg("başarılı giriş")
+		writeAudit(h.db, "admin", user.ID, "auth.login", "session", "",
+			extractIP(r), "giriş başarılı: method="+method)
 	}
 
-	log.Info().Str("username", user.Username).Str("method", method).Str("ip", extractIP(r)).Msg("başarılı giriş")
-
-	writeAudit(h.db, "admin", user.ID, "auth.login", "session", "",
-		extractIP(r), "giriş başarılı: method="+method)
-
+	maxAge := min(h.sessionIdle(), time.Until(authTime.Add(auth.MaxSessionLifetime)))
+	http.SetCookie(w, refreshCookie(refreshToken, maxAge))
 	writeJSON(w, http.StatusOK, loginResponse{
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		ExpiresAt:    now.Add(15 * time.Minute),
-		Role:         user.Role,
-		AuthMethod:   method,
+		AccessToken:      accessToken,
+		ExpiresAt:        exp,
+		Role:             user.Role,
+		AuthMethod:       method,
+		MFASetupRequired: setup,
+		RecoveryCodes:    recovery,
 	})
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	claims, err := h.jwtMgr.VerifyRefresh(r.Context(), req.RefreshToken)
+	claims, err := h.jwtMgr.VerifyRefresh(r.Context(), refreshTokenFrom(w, r))
 	if err != nil {
+		http.SetCookie(w, refreshCookie("", 0)) // bayat çerezi temizle
 		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
 		return
 	}
@@ -259,23 +352,25 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "geçersiz oturum")
 		return
 	}
-	h.issueToken(w, r, &user, "refresh")
+	at := claims.IssuedAt.Time
+	if claims.AuthTime != nil {
+		at = claims.AuthTime.Time
+	}
+	h.issueToken(w, r, &user, "refresh", at, nil)
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
-
+	refresh := refreshTokenFrom(w, r)
+	http.SetCookie(w, refreshCookie("", 0))
 	g := h.jwtMgr.Guard()
 	if c := auth.GetClaims(r.Context()); c != nil && c.ExpiresAt != nil {
 		g.Revoke(r.Context(), c.ID, c.ExpiresAt.Time)
-		if req.RefreshToken != "" {
-			if rc, err := h.jwtMgr.Verify(req.RefreshToken); err == nil && rc.Typ == auth.TypRefresh && rc.ActorID == c.ActorID {
+		if refresh != "" {
+			if rc, err := h.jwtMgr.Verify(refresh); err == nil && rc.Typ == auth.TypRefresh && rc.ActorID == c.ActorID {
 				g.Revoke(r.Context(), rc.ID, rc.ExpiresAt.Time)
 			}
 		}
+		SharedEventBroker().CloseUser(c.ActorID) // açık SSE akışlarını kapat
 		writeAudit(h.db, "admin", c.ActorID, "auth.logout", "session", "", extractIP(r), "çıkış")
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -333,7 +428,9 @@ func (h *AuthHandler) KerberosLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "bu hesap Kerberos ile giriş yapamaz")
 			return
 		}
-		h.issueToken(w, r, &user, "kerberos")
+		// SSO MFA'yı atlayamaz: MFA etkinse token yerine bilet döner (kod /auth/mfa ile
+		// verilir); zorunlu ama kurulu değilse token yalnızca kurulum uçlarını açar.
+		h.primaryDone(w, r, &user, "kerberos")
 	})
 
 	spnego.SPNEGOKRB5Authenticate(inner, kt).ServeHTTP(w, r)
@@ -394,4 +491,45 @@ func (h *AuthHandler) upsertSetting(key, value string, encrypted bool) {
 	} else {
 		h.db.Model(&models.AppSetting{}).Where("key = ?", key).Update("value", value)
 	}
+}
+
+// ChangePassword kişinin kendi parolasını değiştirir (yalnızca yerel hesap): eski parola
+// zorunlu, politika uygulanır, mevcut tüm token'lar geçersiz olur ve taze oturum döner.
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	u, c, ok := h.currentUser(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if u.AuthSource != "" && u.AuthSource != "local" {
+		writeError(w, http.StatusBadRequest, "bu hesabın parolası dizin sunucusunda yönetilir")
+		return
+	}
+	if h.limiter.Locked(r.Context(), u.Username) || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.OldPassword)) != nil {
+		h.limiter.Fail(r.Context(), u.Username)
+		writeError(w, http.StatusBadRequest, "mevcut parola hatalı")
+		return
+	}
+	if msg := checkPasswordPolicy(req.NewPassword, u.Username, minPasswordLen(h.db)); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "şifre işlenemiyor")
+		return
+	}
+	if err := h.db.Model(u).Updates(map[string]any{"password_hash": string(hash), "tokens_valid_after": time.Now().UTC()}).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "dahili hata")
+		return
+	}
+	h.jwtMgr.Guard().Invalidate(u.ID)
+	writeAudit(h.db, "admin", u.ID, "auth.password_change", "user", u.ID, extractIP(r), "parola değiştirildi")
+	h.reissue(w, r, u.ID, c, nil)
 }

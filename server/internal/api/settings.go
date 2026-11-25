@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/linuxdlp/server/internal/auth"
@@ -30,6 +32,62 @@ func (h *SettingsHandler) WithKerberos(p *kerb.Provider) *SettingsHandler {
 
 var policyAffectingSettings = map[string]bool{
 	"data_masking_enabled": true,
+	"usb_control":          true,
+}
+
+var vidPIDRe = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$`)
+
+// validateUSBControl usb_control ayarının (JSON) şemasını doğrular. Ajan yanlış
+// biçimli ayarı yok sayar; burada panelden hatalı değer girişi engellenir.
+func validateUSBControl(v string) error {
+	var c struct {
+		Mode      string `json:"mode"`
+		Allowlist []struct {
+			VIDPID string `json:"vid_pid"`
+			Serial string `json:"serial"`
+		} `json:"allowlist"`
+		USBWrite     string `json:"usb_write"`
+		FanotifyFail string `json:"fanotify_fail"`
+		TimeoutMs    int    `json:"fanotify_timeout_ms"`
+	}
+	if err := json.Unmarshal([]byte(v), &c); err != nil {
+		return err
+	}
+	switch c.Mode {
+	case "off", "audit", "block_unlisted", "readonly_unlisted":
+	default:
+		return fmt.Errorf("geçersiz mode")
+	}
+	if len(c.Allowlist) > 500 {
+		return fmt.Errorf("izin listesi çok uzun")
+	}
+	for _, e := range c.Allowlist {
+		if !vidPIDRe.MatchString(e.VIDPID) || len(e.Serial) > 128 {
+			return fmt.Errorf("geçersiz vid_pid/serial: %q", e.VIDPID)
+		}
+	}
+	if c.USBWrite != "" && c.USBWrite != "allow" && c.USBWrite != "block" {
+		return fmt.Errorf("geçersiz usb_write")
+	}
+	if c.FanotifyFail != "" && c.FanotifyFail != "open" && c.FanotifyFail != "closed" {
+		return fmt.Errorf("geçersiz fanotify_fail")
+	}
+	if c.TimeoutMs < 0 || c.TimeoutMs > 5000 {
+		return fmt.Errorf("geçersiz fanotify_timeout_ms")
+	}
+	return nil
+}
+
+const settingMask = "********"
+
+// maskSetting sır değerini API yanıtında maskeler. Bayrak yerine anahtar
+// listesine de bakılır: eski kurulumlarda webhook_headers satırı Encrypted=false
+// ile oluşmuş olabilir (düz metin değer bir sonraki kayıtta şifrelenir).
+func maskSetting(key, val string, encrypted bool) string {
+	if (encrypted || secret.IsSecretKey(key)) && val != "" {
+		return settingMask
+	}
+	return val
 }
 
 func (h *SettingsHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +99,11 @@ func (h *SettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, 0, len(settings))
 	for _, s := range settings {
-		val := s.Value
-		if s.Encrypted && val != "" {
-			val = "********"
-		}
+		val := maskSetting(s.Key, s.Value, s.Encrypted)
 		out = append(out, map[string]any{
 			"key":       s.Key,
 			"value":     val,
-			"encrypted": s.Encrypted,
+			"encrypted": s.Encrypted || secret.IsSecretKey(s.Key),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -79,17 +134,29 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "ayar anahtarı veya değeri çok uzun: "+key)
 			return
 		}
+		if key == "usb_control" {
+			if err := validateUSBControl(value); err != nil {
+				writeError(w, http.StatusBadRequest, "usb_control geçersiz: "+err.Error())
+				return
+			}
+		}
 		// Hassas anahtarlar: maskeyi DB'ye yazma (mevcut sırrı koru), aksi halde
 		// düz metni AES-256-GCM ile şifreleyerek sakla.
-		if secret.IsSecretKey(key) {
-			if value == "********" {
+		isSecret := secret.IsSecretKey(key)
+		if isSecret {
+			if value == settingMask {
 				continue
 			}
 			value = secret.EncryptSecret(value)
 		}
+		upd := map[string]any{"value": value}
+		if isSecret {
+			// Eski satırlarda (örn. webhook_headers) bayrak false olabilir.
+			upd["encrypted"] = true
+		}
 		if err := h.db.Model(&models.AppSetting{}).
 			Where("key = ?", key).
-			Update("value", value).Error; err != nil {
+			Updates(upd).Error; err != nil {
 			writeError(w, http.StatusInternalServerError, "ayar güncellenemedi: "+key)
 			return
 		}
@@ -165,9 +232,5 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "ayar bulunamadı")
 		return
 	}
-	val := s.Value
-	if s.Encrypted && val != "" {
-		val = "********"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": s.Key, "value": val})
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.Key, "value": maskSetting(s.Key, s.Value, s.Encrypted)})
 }

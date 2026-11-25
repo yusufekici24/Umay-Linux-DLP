@@ -1,0 +1,10 @@
+#!/bin/bash
+set -e
+case "$1" in
+    remove|upgrade|deconfigure)
+        systemctl stop dlp-server.service 2>/dev/null || true
+        # Yükseltmede etkin kalsın; yalnızca kaldırmada devre dışı bırak.
+        [ "$1" = "remove" ] && systemctl disable dlp-server.service 2>/dev/null || true
+        ;;
+esac
+exit 0

@@ -208,10 +208,9 @@ func (h *RolloutHandler) promoteRollout(rollout *models.Rollout) int {
 // pushUpdate verilen ajanlara imzalı update komutu gönderir (bağlı olanlara).
 func (h *RolloutHandler) pushUpdate(agentIDs []string, req *commandRequest) int {
 	commandID := uuid.New().String()
-	payload := buildCommandPayload("update", commandID, req)
 	delivered := 0
 	for _, id := range agentIDs {
-		if h.hub.IsConnected(id) && h.hub.SendToAgent(id, payload) {
+		if h.hub.IsConnected(id) && h.hub.SendToAgent(id, buildCommandPayload(id, "update", commandID, req, "")) {
 			delivered++
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/linuxdlp/server/internal/bootstrap"
 	"github.com/linuxdlp/server/internal/cache"
 	srvconfig "github.com/linuxdlp/server/internal/config"
+	"github.com/linuxdlp/server/internal/ctrlsign"
 	"github.com/linuxdlp/server/internal/db"
 	"github.com/linuxdlp/server/internal/db/models"
 	"github.com/linuxdlp/server/internal/kerb"
@@ -65,10 +66,23 @@ func main() {
 		log.Fatal().Err(err).Msg("sır şifreleme başlatılamadı (DLP_SECRET_KEY / SECRET_KEY_FILE kontrol edin)")
 	}
 
+	// Kontrol imza anahtarı (O12): politika ve yüksek etkili komutları imzalar.
+	// Yoksa üretilir; ajanlar public kısmını ilk kayıtta sabitler. Yedeğe dahil
+	// edin: kaybolursa filodaki ajanlar yeni anahtarı reddeder.
+	ctrlKeyFile := os.Getenv("CONTROL_SIGN_KEY_FILE")
+	if ctrlKeyFile == "" {
+		ctrlKeyFile = "/var/lib/dlp-server/control_sign.key"
+	}
+	ctrlSigner, err := ctrlsign.LoadOrCreate(ctrlKeyFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("kontrol imza anahtarı yüklenemedi/üretilemedi")
+	}
+	api.SetControlSigner(ctrlSigner)
+
 	gormDB, err := db.Connect(db.Config{
 		Host: cfg.DB.Host, Port: cfg.DB.Port,
 		User: cfg.DB.User, Password: cfg.DB.Password,
-		DBName: cfg.DB.DBName, SSLMode: cfg.DB.SSLMode,
+		DBName: cfg.DB.DBName, SSLMode: cfg.DB.SSLMode, SSLRootCert: cfg.DB.SSLRootCert,
 	})
 	if err != nil {
 		log.Fatal().Err(err).Msg("veritabanı bağlantısı kurulamadı")
@@ -98,13 +112,17 @@ func main() {
 	// Token iptal listesi (Redis + bellek) ve kullanıcı var/aktif/rol kontrolü (≤30 sn önbellek).
 	guard := auth.NewGuard(redisClient, func(id string) (auth.UserState, error) {
 		var u models.AdminUser
-		if err := gormDB.Select("role", "active").First(&u, "id = ?", id).Error; err != nil {
+		if err := gormDB.Select("role", "active", "tokens_valid_after").First(&u, "id = ?", id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return auth.UserState{}, auth.ErrUserNotFound
 			}
 			return auth.UserState{}, err
 		}
-		return auth.UserState{Role: u.Role, Active: u.Active}, nil
+		st := auth.UserState{Role: u.Role, Active: u.Active}
+		if u.TokensValidAfter != nil {
+			st.TokensValidAfter = *u.TokensValidAfter
+		}
+		return st, nil
 	})
 	jwtMgr.SetGuard(guard)
 
@@ -188,7 +206,7 @@ func main() {
 	}
 	rawRedis := cache.NewRawRedis(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB, numWorkers+10)
 	// SSE canlı olay yayıncısı: worker olay işleyince panele anında iletir.
-	eventBroker := api.SharedEventBroker()
+	eventBroker := api.SharedEventBroker().WithGuard(guard)
 	workerPool := worker.NewPool(numWorkers, gormDB, rawRedis, searchClient, notifier).
 		WithPublisher(eventBroker.PublishEvent)
 	ctx, cancelWorkers := context.WithCancel(context.Background())
@@ -212,7 +230,7 @@ func main() {
 	// Zamanlanmış özet raporlarını (günlük/haftalık) e-posta ile gönderir.
 	worker.NewScheduledReportWorker(gormDB, notifier).Start(ctx)
 
-	caCert, caKey, err := loadCAForEnrollment(cfg.TLS.CACertPath, cfg.TLS.CAKeyPath)
+	rootCert, caCert, caKey, err := loadCAForEnrollment(cfg.TLS.CACertPath, cfg.TLS.IntermediateCertPath, cfg.TLS.CAKeyPath)
 	if err != nil {
 		log.Warn().Err(err).Msg("CA anahtar çifti yüklenemedi, enrollment devre dışı")
 	}
@@ -267,7 +285,7 @@ func main() {
 	}
 	licenseHandler := api.NewLicenseHandler(gormDB, licenseMgr)
 
-	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey).WithLicense(licenseMgr)
+	enrollmentHandler := api.NewEnrollmentHandler(gormDB, caCert, caKey).WithRoot(rootCert).WithLicense(licenseMgr)
 	agentDebPath := os.Getenv("AGENT_DEB_PATH")
 	if agentDebPath == "" {
 		agentDebPath = "/opt/dlp-server/agent/dlp-agent.deb"
@@ -294,8 +312,11 @@ func main() {
 
 	agentAuth := auth.AgentAuth(func(serial string) (string, error) {
 		var agent models.Agent
-		if err := gormDB.Select("id").Where("cert_serial = ?", serial).First(&agent).Error; err != nil {
+		if err := gormDB.Select("id", "status").Where("cert_serial = ?", serial).First(&agent).Error; err != nil {
 			return "", err
+		}
+		if !api.AgentMayCall(agent.Status) {
+			return "", fmt.Errorf("ajan durumu izin vermiyor: %s", agent.Status)
 		}
 		return agent.ID, nil
 	})
@@ -323,8 +344,15 @@ func main() {
 
 	adminMux.Handle("POST /api/v1/auth/login", loginRateLimiter(http.HandlerFunc(authHandler.Login)))
 
-	adminMux.Handle("POST /api/v1/auth/refresh", auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh)))
-	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(http.HandlerFunc(authHandler.Logout)))
+	adminMux.Handle("POST /api/v1/auth/mfa", loginRateLimiter(http.HandlerFunc(authHandler.MFALogin)))
+	adminMux.Handle("POST /api/v1/me/password", jwtMiddleware(http.HandlerFunc(authHandler.ChangePassword)))
+	adminMux.Handle("POST /api/v1/me/mfa/setup", jwtMiddleware(http.HandlerFunc(authHandler.MFASetup)))
+	adminMux.Handle("POST /api/v1/me/mfa/enable", jwtMiddleware(http.HandlerFunc(authHandler.MFAEnable)))
+	adminMux.Handle("POST /api/v1/me/mfa/disable", jwtMiddleware(http.HandlerFunc(authHandler.MFADisable)))
+	adminMux.Handle("POST /api/v1/users/{id}/mfa/reset", jwtMiddleware(http.HandlerFunc(userHandler.MFAReset)))
+
+	adminMux.Handle("POST /api/v1/auth/refresh", auth.RequireSameOrigin(auth.RateLimiter(redisClient, 30, time.Minute, nil)(http.HandlerFunc(authHandler.Refresh))))
+	adminMux.Handle("POST /api/v1/auth/logout", jwtMiddleware(auth.RequireSameOrigin(http.HandlerFunc(authHandler.Logout))))
 	adminMux.HandleFunc("GET /api/v1/auth/pubkey", authHandler.PublicKey)
 
 	adminMux.HandleFunc("GET /api/v1/auth/kerberos", authHandler.KerberosLogin)
@@ -361,6 +389,7 @@ func main() {
 	adminMux.Handle("GET /api/v1/agents/{id}/health", jwtMiddleware(http.HandlerFunc(agentHandler.GetHealth)))
 	adminMux.Handle("PATCH /api/v1/agents/{id}/group", jwtMiddleware(requireAdmin(http.HandlerFunc(groupHandler.AssignAgent))))
 	// Sertifika iptal (CRL)
+	adminMux.Handle("POST /api/v1/agents/{id}/approve", jwtMiddleware(requireAdmin(http.HandlerFunc(agentHandler.Approve))))
 	adminMux.Handle("POST /api/v1/agents/{id}/revoke", jwtMiddleware(requireAdmin(http.HandlerFunc(revocationHandler.Revoke))))
 	adminMux.Handle("POST /api/v1/agents/{id}/unrevoke", jwtMiddleware(requireAdmin(http.HandlerFunc(revocationHandler.Unrevoke))))
 	adminMux.Handle("GET /api/v1/crl.pem", jwtMiddleware(http.HandlerFunc(revocationHandler.ServeCRL)))
@@ -395,7 +424,9 @@ func main() {
 
 	adminMux.Handle("GET /api/v1/events", jwtMiddleware(http.HandlerFunc(eventHandler.List)))
 	// SSE canlı olay akışı (EventSource → query token kabul eder)
-	adminMux.Handle("GET /api/v1/events/stream", auth.RequireJWTQuery(jwtMgr)(requirePerm(http.HandlerFunc(eventBroker.Stream))))
+	adminMux.Handle("POST /api/v1/events/stream-ticket", jwtMiddleware(http.HandlerFunc(eventBroker.StreamTicket)))
+	// Akış JWT yerine kısa ömürlü tek kullanımlık biletle açılır (bilet jwtMiddleware+Rules'tan geçerek alınır).
+	adminMux.HandleFunc("GET /api/v1/events/stream", eventBroker.Stream)
 	adminMux.Handle("GET /api/v1/events/dead-letter", jwtMiddleware(http.HandlerFunc(eventHandler.DeadLetterStatus)))
 	adminMux.Handle("POST /api/v1/events/dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.DeadLetterRequeue))))
 	adminMux.Handle("POST /api/v1/events/index-dead-letter/requeue", jwtMiddleware(requireAdmin(http.HandlerFunc(eventHandler.IndexDeadLetterRequeue))))
@@ -448,6 +479,7 @@ func main() {
 	adminMux.Handle("GET /api/v1/reports/rule-detail", jwtMiddleware(http.HandlerFunc(reportHandler.RuleReport)))
 
 	adminMux.Handle("GET /api/v1/audit", jwtMiddleware(http.HandlerFunc(auditHandler.List)))
+	adminMux.Handle("GET /api/v1/audit/verify", jwtMiddleware(http.HandlerFunc(auditHandler.Verify)))
 
 	adminMux.Handle("GET /api/v1/me", jwtMiddleware(http.HandlerFunc(rbacHandler.Me)))
 	adminMux.Handle("GET /api/v1/rbac/roles", jwtMiddleware(requireAdmin(http.HandlerFunc(rbacHandler.ListRoles))))
@@ -514,7 +546,7 @@ func main() {
 		log.Fatal().Err(err).Msg("agent TLS yapılandırması kurulamadı")
 	}
 	agentServer := &http.Server{
-		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AgentPort),
+		Addr: fmt.Sprintf("%s:%d", cfg.Server.AgentHost, cfg.Server.AgentPort),
 		// İptal kontrolü (RequireNotRevoked) tüm ajan uçlarını sarmalar — keep-alive
 		// bağlantılarda bile iptal bir sonraki istekte etkili olur.
 		Handler:   auth.SecurityHeaders(true)(auth.RequireNotRevoked(revokeStore.IsRevoked)(auth.MaxBodySize(10 << 20)(agentMux))),
@@ -535,7 +567,7 @@ func main() {
 	// hacmi frenler — dağıtık kötüye kullanım/DoS'a karşı derinlemesine savunma.
 	apiLimiter := auth.APIRateLimiter(redisClient, 600, time.Minute, nil)
 	adminServer := &http.Server{
-		Addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.AdminPort),
+		Addr: fmt.Sprintf("%s:%d", cfg.Server.AdminHost, cfg.Server.AdminPort),
 		// 25MB: parmak izi referans dokümanı yüklemeleri (20MB) + form payı.
 		Handler:   auth.SecurityHeaders(false)(apiLimiter(auth.MaxBodySize(25 << 20)(adminMux))),
 		TLSConfig: adminTLSCfg,
@@ -622,25 +654,42 @@ func loadRSAPrivateKey(path string) (*rsa.PrivateKey, error) {
 	return rsaKey, nil
 }
 
-func loadCAForEnrollment(caCertPath, caKeyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certData, err := os.ReadFile(caCertPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("CA cert okunamadı: %w", err)
+// loadCAForEnrollment imzalayıcıyı yükler. intermCertPath boşsa eski kurulum:
+// kök CA doğrudan imzalar. Doluysa keyPath ara CA anahtarıdır ve imzalayan ara
+// CA olur; kök yalnızca güven çapası (ajanlara dağıtılan ca.crt) olarak döner.
+// Dönüş: kök, imzalayan sertifika, imzalayan anahtar.
+func loadCAForEnrollment(caCertPath, intermCertPath, keyPath string) (root, issuer *x509.Certificate, key *rsa.PrivateKey, err error) {
+	if root, err = loadCertFile(caCertPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("CA cert: %w", err)
 	}
-	block, _ := pem.Decode(certData)
-	if block == nil {
-		return nil, nil, fmt.Errorf("CA cert PEM decode hatası")
+	issuer = root
+	if intermCertPath != "" {
+		if issuer, err = loadCertFile(intermCertPath); err != nil {
+			return nil, nil, nil, fmt.Errorf("ara CA cert: %w", err)
+		}
+		if err = issuer.CheckSignatureFrom(root); err != nil {
+			return nil, nil, nil, fmt.Errorf("ara CA kök tarafından imzalanmamış: %w", err)
+		}
 	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("CA cert parse hatası: %w", err)
+	if key, err = loadRSAPrivateKey(keyPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("CA key yüklenemedi: %w", err)
 	}
+	if pub, ok := issuer.PublicKey.(*rsa.PublicKey); !ok || !pub.Equal(&key.PublicKey) {
+		return nil, nil, nil, fmt.Errorf("CA anahtarı imzalayan sertifikayla eşleşmiyor")
+	}
+	return root, issuer, key, nil
+}
 
-	caKey, err := loadRSAPrivateKey(caKeyPath)
+func loadCertFile(path string) (*x509.Certificate, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("CA key yüklenemedi: %w", err)
+		return nil, fmt.Errorf("okunamadı: %w", err)
 	}
-	return caCert, caKey, nil
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, fmt.Errorf("PEM decode hatası")
+	}
+	return x509.ParseCertificate(block.Bytes)
 }
 
 func loadRSAPublicKey(path string) (*rsa.PublicKey, error) {

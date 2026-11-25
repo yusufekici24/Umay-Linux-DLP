@@ -4,23 +4,40 @@ import { useAuth } from '../hooks/useAuth'
 import LoginBackground from '../components/LoginBackground'
 
 export default function Login() {
-  const { login, kerberosLogin } = useAuth()
+  const { login, completeMfa, kerberosLogin } = useAuth()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPass, setShowPass] = useState(false)
   const [loading, setLoading] = useState(false)
   const [kerbLoading, setKerbLoading] = useState(false)
   const [error, setError] = useState('')
+  const [ticket, setTicket] = useState('')
+  const [code, setCode] = useState('')
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setError('')
     setLoading(true)
     try {
-      await login(username, password)
-      window.location.href = '/'
+      const d = await login(username, password)
+      if (d.mfa_required) setTicket(d.mfa_ticket ?? '')
+      else window.location.href = d.mfa_setup_required ? '/profile' : '/'
     } catch {
       setError('Hatalı kullanıcı adı veya şifre')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleMfa(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+    try {
+      await completeMfa(ticket, code.trim())
+      window.location.href = '/'
+    } catch {
+      setError('Geçersiz doğrulama kodu (süre dolduysa yeniden giriş yapın)')
     } finally {
       setLoading(false)
     }
@@ -30,8 +47,9 @@ export default function Login() {
     setError('')
     setKerbLoading(true)
     try {
-      await kerberosLogin()
-      window.location.href = '/'
+      const d = await kerberosLogin()
+      if (d.mfa_required) setTicket(d.mfa_ticket ?? '')
+      else window.location.href = d.mfa_setup_required ? '/profile' : '/'
     } catch (e: unknown) {
       const status = (e as { response?: { status?: number } })?.response?.status
       if (status === 503) setError('Kerberos bu sunucuda yapılandırılmamış')
@@ -73,6 +91,24 @@ export default function Login() {
             <p className="text-xs text-gray-500 mt-0.5">Yönetim konsoluna erişmek için kimlik doğrulayın</p>
           </div>
 
+          {ticket ? (
+            <form onSubmit={handleMfa} className="space-y-4">
+              {error && (
+                <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/25 rounded-lg text-red-400 text-sm animate-fade-in">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {error}
+                </div>
+              )}
+              <div>
+                <label className="block text-[11px] text-gray-400 mb-1.5 font-medium uppercase tracking-wider">Doğrulama Kodu</label>
+                <input type="text" value={code} onChange={(e) => setCode(e.target.value)} className="input font-mono tracking-widest"
+                       placeholder="123456" autoFocus autoComplete="one-time-code" inputMode="numeric" required />
+                <p className="text-[11px] text-gray-600 mt-1.5">Kimlik doğrulayıcı uygulamadaki 6 haneli kod ya da bir kurtarma kodu.</p>
+              </div>
+              <button type="submit" disabled={loading} className="btn-primary w-full justify-center py-2.5">Doğrula</button>
+              <button type="button" onClick={() => { setTicket(''); setCode(''); setError('') }} className="btn-ghost w-full justify-center">Geri</button>
+            </form>
+          ) : (<>
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
               <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/25 rounded-lg text-red-400 text-sm animate-fade-in">
@@ -150,6 +186,7 @@ export default function Login() {
               <><KeyRound className="w-4 h-4 text-amber-400" /> Kerberos / SSO ile Giriş</>
             )}
           </button>
+          </>)}
         </div>
 
         {/* Güven satırı */}

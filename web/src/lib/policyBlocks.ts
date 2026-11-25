@@ -166,7 +166,7 @@ export const POLICY_TEMPLATES: PolicyTemplate[] = [
   {
     key: 'pci',
     name: 'PCI-DSS — Kart Verisi',
-    desc: 'Kredi kartı numaralarının dosya, pano ve ağ üzerinden sızmasını engeller.',
+    desc: 'Kredi kartı numaralarının dosya, pano ve ağ üzerinden sızmasını tespit eder; dosyada yazıldıktan sonra karantinaya alır, pano/ağda yalnızca raporlar.',
     icon: 'CreditCard',
     build: () => [
       presetRule('file_transfer', 'credit_card', 'block'),

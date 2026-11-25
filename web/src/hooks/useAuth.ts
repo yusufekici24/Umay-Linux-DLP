@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react'
-import { authAPI, kerberosAPI, meAPI } from '../api/client'
+import { authAPI, hasAccessToken, kerberosAPI, meAPI, storeSession, type LoginResult } from '../api/client'
 
 interface AuthState {
   token: string | null
@@ -28,34 +28,27 @@ async function loadProfile() {
 
 export function useAuth() {
   const [state, setState] = useState<AuthState>(() => ({
-    token: localStorage.getItem('dlp_token'),
+    token: hasAccessToken() ? 'mem' : null,
     role: localStorage.getItem('dlp_role'),
     screens: readScreens(),
   }))
 
-  const login = useCallback(async (username: string, password: string) => {
-    const { data } = await authAPI.login(username, password)
-    localStorage.setItem('dlp_token', data.access_token)
-    localStorage.setItem('dlp_refresh', data.refresh_token)
-    localStorage.setItem('dlp_role', data.role)
+  // Token verilmişse oturumu kurar; MFA adımı gerekiyorsa yalnızca yanıtı döner (Login ekranı kod ister).
+  const finish = useCallback(async (data: LoginResult) => {
+    if (!data.access_token) return data
+    storeSession(data)
     await loadProfile()
-    setState({ token: data.access_token, role: localStorage.getItem('dlp_role'), screens: readScreens() })
+    setState({ token: 'mem', role: localStorage.getItem('dlp_role'), screens: readScreens() })
     return data
   }, [])
 
-  const kerberosLogin = useCallback(async () => {
-    const { data } = await kerberosAPI.login()
-    localStorage.setItem('dlp_token', data.access_token)
-    localStorage.setItem('dlp_refresh', data.refresh_token)
-    localStorage.setItem('dlp_role', data.role)
-    await loadProfile()
-    setState({ token: data.access_token, role: localStorage.getItem('dlp_role'), screens: readScreens() })
-    return data
-  }, [])
+  const login = useCallback(async (username: string, password: string) => finish((await authAPI.login(username, password)).data), [finish])
+  const completeMfa = useCallback(async (ticket: string, code: string) => finish((await authAPI.mfa(ticket, code)).data), [finish])
+  const kerberosLogin = useCallback(async () => finish((await kerberosAPI.login()).data), [finish])
 
   const logout = useCallback(async () => {
     try { await authAPI.logout() } catch { /* sunucu erişilemese de yerel oturum kapanır */ }
-    ;['dlp_token', 'dlp_refresh', 'dlp_role', 'dlp_screens', 'dlp_user'].forEach((k) => localStorage.removeItem(k))
+    ;['dlp_role', 'dlp_screens', 'dlp_user'].forEach((k) => localStorage.removeItem(k))
     setState({ token: null, role: null, screens: [] })
     window.location.href = '/login'
   }, [])
@@ -72,6 +65,7 @@ export function useAuth() {
     screens: state.screens,
     hasScreen,
     login,
+    completeMfa,
     kerberosLogin,
     logout,
   }

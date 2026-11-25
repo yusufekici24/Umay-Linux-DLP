@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { hasAccessToken, restoreSession } from './api/client'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
@@ -15,6 +17,7 @@ import Rollouts from './pages/Rollouts'
 import Reports from './pages/Reports'
 import Users from './pages/Users'
 import Settings from './pages/Settings'
+import Profile from './pages/Profile'
 import SystemHealth from './pages/SystemHealth'
 import Performance from './pages/Performance'
 
@@ -29,8 +32,7 @@ const SCREEN_PATH: Record<string, string> = {
 }
 
 function ProtectedRoute({ children, screen }: { children: React.ReactNode; screen?: string }) {
-  const token = localStorage.getItem('dlp_token')
-  if (!token) return <Navigate to="/login" replace />
+  if (!hasAccessToken()) return <Navigate to="/login" replace />
 
   const role = localStorage.getItem('dlp_role')
   let screens: string[]
@@ -45,6 +47,10 @@ function ProtectedRoute({ children, screen }: { children: React.ReactNode; scree
 }
 
 export default function App() {
+  // Access token bellekte olduğundan açılışta refresh cookie'siyle geri kurulur; bitene dek rota çizilmez.
+  const [ready, setReady] = useState(false)
+  useEffect(() => { restoreSession().finally(() => setReady(true)) }, [])
+  if (!ready) return null
   return (
     <QueryClientProvider client={qc}>
       <BrowserRouter>
@@ -62,6 +68,7 @@ export default function App() {
           <Route path="/rollouts"   element={<ProtectedRoute screen="rollouts"><Rollouts /></ProtectedRoute>} />
           <Route path="/reports"    element={<ProtectedRoute screen="reports"><Reports /></ProtectedRoute>} />
           <Route path="/users"      element={<ProtectedRoute screen="users"><Users /></ProtectedRoute>} />
+          <Route path="/profile"    element={<ProtectedRoute><Profile /></ProtectedRoute>} />
           <Route path="/settings"   element={<ProtectedRoute screen="settings"><Settings /></ProtectedRoute>} />
           <Route path="/system"     element={<ProtectedRoute screen="system"><SystemHealth /></ProtectedRoute>} />
           <Route path="/performance" element={<ProtectedRoute screen="performance"><Performance /></ProtectedRoute>} />
